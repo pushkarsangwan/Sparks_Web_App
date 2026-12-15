@@ -1,0 +1,258 @@
+"use client";
+
+import { useEffect, useState, useCallback, useMemo } from "react";
+import { useSearchParams, useRouter } from "next/navigation";
+import { Spark, Session } from "@/types/index";
+import { CATEGORIES, SEED_SPARKS } from "@/lib/constants";
+import { loadSparks, toggleSparkLike, toggleSavedSpark, loadSavedSparkIds, startOrOpenSparkChat, appendChatMessage } from "@/lib/storage";
+import { getSession } from "@/lib/auth";
+import { SparkCard } from "@/components/Sparks/SparkCard";
+import { Plus } from "lucide-react";
+import { loadSettings } from "@/lib/settings";
+import { SendToModal } from "@/components/Sparks/SendToModal";
+import { PublishPopup } from "@/components/UI/PublishPopup";
+
+export default function HomePage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const [session, setSession] = useState<Session | null>(null);
+  const [sparks, setSparks] = useState<Spark[]>([]);
+  const [chats, setChats] = useState<any[]>([]);
+  const [search, setSearch] = useState("");
+  const [hoverZoomEnabled, setHoverZoomEnabled] = useState(true);
+  const [sendToSpark, setSendToSpark] = useState<Spark | null>(null);
+  const [showPublishPopup, setShowPublishPopup] = useState(false);
+
+  // Get category from URL
+  const categoryParam = useMemo(() => {
+    return searchParams?.get("category");
+  }, [searchParams]);
+
+  useEffect(() => {
+    const s = getSession();
+    if (!s) {
+      router.replace("/");
+      return;
+    }
+    setSession(s);
+
+    const allSparks = loadSparks();
+    setSparks(allSparks);
+
+    const settings = loadSettings();
+    setHoverZoomEnabled(settings.hoverZoom);
+
+    // Listen for settings changes
+    const handleSettingsUpdate = () => {
+      const updated = loadSettings();
+      setHoverZoomEnabled(updated.hoverZoom);
+    };
+
+    window.addEventListener("sparks:settings-updated", handleSettingsUpdate);
+
+    // Keep the feed live: new posts, likes and comments update instantly
+    const handlePostsUpdate = () => setSparks(loadSparks());
+    window.addEventListener("sparks:posts-updated", handlePostsUpdate);
+    window.addEventListener("storage", handlePostsUpdate);
+
+    // Listen for session changes (user switching accounts in same tab)
+    const handleSessionChange = () => {
+      const newSession = getSession();
+      if (newSession) {
+        setSession(newSession);
+      }
+    };
+    window.addEventListener("sparks:user-updated", handleSessionChange);
+
+    return () => {
+      window.removeEventListener("sparks:settings-updated", handleSettingsUpdate);
+      window.removeEventListener("sparks:posts-updated", handlePostsUpdate);
+      window.removeEventListener("storage", handlePostsUpdate);
+      window.removeEventListener("sparks:user-updated", handleSessionChange);
+    };
+  }, [router]);
+
+  const handleLike = useCallback((id: string) => {
+    if (!session) return;
+    toggleSparkLike(id, session.entryNumber);
+    setSparks(loadSparks());
+  }, [session]);
+
+  const handleSave = useCallback((id: string) => {
+    toggleSavedSpark(id);
+    setSparks(loadSparks());
+  }, []);
+
+  const handleExpand = useCallback((spark: Spark) => {
+    router.push(`/sparks/${spark.id}`);
+  }, [router]);
+
+  const handleSwipeToChat = useCallback(
+    (spark: Spark) => {
+      if (!session) return;
+      const chat = startOrOpenSparkChat({
+        currentUserEntry: session.entryNumber,
+        currentUserName: session.name,
+        spark,
+      });
+      setChats((prev) => [chat, ...prev.filter((c) => c.id !== chat.id)]);
+      router.push("/chat");
+    },
+    [session, router]
+  );
+
+  const handleSendTo = useCallback((spark: Spark) => {
+    setSendToSpark(spark);
+  }, []);
+
+  const handleSendToChat = useCallback((chat: any) => {
+    if (!session || !sendToSpark) return;
+
+    // If the chat is with the spark author (new chat), open or create the direct chat first
+    if (chat.id.startsWith("author-")) {
+      startOrOpenSparkChat({
+        currentUserEntry: session.entryNumber,
+        currentUserName: session.name,
+        spark: sendToSpark,
+      });
+    } else {
+      // Send the spark as a message in the selected existing chat
+      const sparkPreview = {
+        id: sendToSpark.id,
+        title: sendToSpark.title,
+        category: sendToSpark.category,
+        authorName: sendToSpark.authorName,
+      };
+
+      appendChatMessage({
+        chatId: chat.id,
+        senderEntryNumber: session.entryNumber,
+        senderName: session.name,
+        content: `Shared a spark: ${sendToSpark.title}`,
+        sharedSpark: sparkPreview,
+      });
+    }
+
+    setSendToSpark(null);
+  }, [session, sendToSpark]);
+
+  const handleAuthorClick = useCallback((entryNumber: string, name: string) => {
+    router.push(`/profile?entry=${encodeURIComponent(entryNumber)}`);
+  }, [router]);
+
+  // Filter by category if specified
+  const filteredSparks = useMemo(() => {
+    let filtered = sparks;
+
+    // Category filter
+    if (categoryParam && categoryParam !== "All") {
+      filtered = filtered.filter(
+        (s) => s.category.toLowerCase() === categoryParam.toLowerCase()
+      );
+    }
+
+    // Search filter
+    if (search.trim()) {
+      const lowerSearch = search.toLowerCase().trim();
+      filtered = filtered.filter(
+        (s) =>
+          s.title.toLowerCase().includes(lowerSearch) ||
+          s.body.toLowerCase().includes(lowerSearch) ||
+          s.tags.some((t) => t.toLowerCase().includes(lowerSearch))
+      );
+    }
+
+    return filtered;
+  }, [sparks, search, categoryParam]);
+
+  const savedIds = loadSavedSparkIds();
+
+  if (!session) {
+    return (
+      <div className="flex-1 flex items-center justify-center">
+        <p className="text-[var(--fg-muted)]">Loading session...</p>
+      </div>
+    );
+  }
+
+  const activeCategory = CATEGORIES.find((c) => c.name === categoryParam);
+
+  return (
+    <div className="space-y-3 pb-24">
+      {/* Search */}
+      <div className="px-1">
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search sparks..."
+          className="w-full px-3 py-2.5 rounded-[var(--radius-sm)] bg-[var(--surface)] border border-[var(--border)] text-sm text-[var(--fg)] placeholder-[var(--fg-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-secondary)]"
+        />
+      </div>
+
+      {/* Header with category selector */}
+      <div className="px-1">
+        <h2 className="text-xl font-semibold text-[var(--fg)] font-[family-name:var(--font-space-grotesk)]">
+          {activeCategory ? activeCategory.name : "All Sparks"}
+        </h2>
+      </div>
+
+      {/* Feed */}
+      <div className="space-y-4 hover-dim-group">
+        {filteredSparks.length === 0 ? (
+          <div className="text-center py-10 text-[var(--fg-muted)]">
+            <p>No sparks found{search ? " matching your search" : ""}.</p>
+            <button
+              onClick={() => router.push("/create")}
+              className="mt-3 text-xs text-[var(--spark-text)] hover:underline cursor-pointer"
+            >
+              Create a Spark →
+            </button>
+          </div>
+        ) : (
+          filteredSparks.map((spark) => (
+            <SparkCard
+              key={spark.id}
+              spark={spark}
+              currentEntryNumber={session.entryNumber}
+              isSaved={savedIds.includes(spark.id)}
+              onLike={handleLike}
+              onSave={handleSave}
+              onExpand={() => handleExpand(spark)}
+              onSwipeToChat={() => handleSwipeToChat(spark)}
+              onSendTo={handleSendTo}
+              onAuthorClick={handleAuthorClick}
+              hoverFocusEnabled={hoverZoomEnabled}
+            />
+          ))
+        )}
+      </div>
+
+      {/* Floating "Create Spark" Button - Desktop only, shown on page */}
+      {filteredSparks.length > 0 && (
+        <div className="hidden sm:block">
+          <button
+            onClick={() => setShowPublishPopup(true)}
+            className="fixed bottom-20 right-4 w-14 h-14 rounded-full bg-[#FCD34D] hover:bg-[#FDE047] text-[#991B1B] shadow-lg shadow-[#FCD34D]/25 flex items-center justify-center z-40 transition-all duration-200 cursor-pointer"
+            aria-label="Create new Spark"
+          >
+            <Plus className="w-6 h-6 stroke-[2.5]" />
+          </button>
+        </div>
+      )}
+
+      {/* Publish Popup */}
+      <PublishPopup isOpen={showPublishPopup} onClose={() => setShowPublishPopup(false)} />
+
+      {/* Send To Modal */}
+      {sendToSpark && (
+        <SendToModal
+          spark={sendToSpark}
+          currentSession={session}
+          onClose={() => setSendToSpark(null)}
+          onSend={handleSendToChat}
+        />
+      )}
+    </div>
+  );
+}

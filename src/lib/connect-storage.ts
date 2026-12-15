@@ -1,0 +1,666 @@
+import { Call, JoinRequest, CallCategory, CallStatus, RequestStatus, VisibilityScope, Notification } from "@/types/index";
+import { getSession, getPublicProfile } from "./auth";
+import { emitRealtimeEvent } from "./realtime";
+import {
+  addNotification,
+  deleteNotificationByRequestId,
+  buildOneToOneChatId,
+  enforceOneToOneChat,
+  openOrCreateDirectChat,
+  appendChatMessage,
+  syncChatToFirestore,
+  sanitizeMessageContent,
+  loadChats,
+  loadMessages,
+  saveChatsList,
+  saveChatMessages,
+} from "./storage";
+import { formatExpiryDate, isExpired, getTimeUntilExpiry } from "./connect";
+
+/* ---------------------------------------------------------------------------
+ * Sparks Connect — LocalStorage Keys
+ * ------------------------------------------------------------------------- */
+
+const CALLS_KEY = "sparks_connect_calls_v1";
+const REQUESTS_KEY = "sparks_connect_requests_v1";
+
+/* ---------------------------------------------------------------------------
+ * Helper functions
+ * ------------------------------------------------------------------------- */
+
+function getCurrentEntryNumber(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const session = localStorage.getItem("sparks_session");
+    if (!session) return null;
+    const parsed = JSON.parse(session);
+    return parsed.entryNumber || null;
+  } catch {
+    return null;
+  }
+}
+
+function getSessionSafe(): { entryNumber: string; name: string; avatarUrl?: string } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem("sparks_session");
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function notifyCallsUpdated(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("sparks:connect-calls-updated"));
+  }
+}
+
+function notifyRequestsUpdated(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("sparks:connect-requests-updated"));
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Calls — Load / Save
+ * ------------------------------------------------------------------------- */
+
+function loadAllCalls(): Call[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(CALLS_KEY);
+    return raw ? (JSON.parse(raw) as Call[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveAllCalls(calls: Call[]): void {
+  if (typeof window === "undefined") return;
+  localStorage.setItem(CALLS_KEY, JSON.stringify(calls));
+  notifyCallsUpdated();
+}
+
+/* ---------------------------------------------------------------------------
+ * Join Requests — Load / Save
+ * ------------------------------------------------------------------------- */
+
+function loadAllRequests(): JoinRequest[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(REQUESTS_KEY);
+    return raw ? (JSON.parse(raw) as JoinRequest[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveAllRequests(requests: JoinRequest[]): void {
+  if (typeof window === "undefined") return;
+  localStorage.setItem(REQUESTS_KEY, JSON.stringify(requests));
+  notifyRequestsUpdated();
+}
+
+/* ---------------------------------------------------------------------------
+ * Public API — Calls
+ * ------------------------------------------------------------------------- */
+
+export function loadCalls(): Call[] {
+  const calls = loadAllCalls();
+  // Filter out expired/deleted calls by default, but keep them for creator view
+  const now = new Date();
+  return calls
+    .filter((c) => c.status !== "deleted")
+    .map((c) => {
+      // Auto-update status if expired
+      if (c.status === "active" && isExpired(c.expiresAt)) {
+        return { ...c, status: "expired" as CallStatus, updatedAt: new Date().toISOString() };
+      }
+      if (c.status === "active" && c.acceptedCount >= c.capacity) {
+        return { ...c, status: "full" as CallStatus, updatedAt: new Date().toISOString() };
+      }
+      return c;
+    })
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+
+export function loadActiveCalls(): Call[] {
+  return loadCalls().filter((c) => c.status === "active");
+}
+
+export function loadCallById(callId: string): Call | null {
+  const calls = loadAllCalls();
+  return calls.find((c) => c.id === callId) || null;
+}
+
+export function loadCallsByAuthor(entryNumber: string): Call[] {
+  return loadAllCalls().filter((c) => c.authorEntryNumber === entryNumber);
+}
+
+export function loadCallsByCategory(category: CallCategory): Call[] {
+  return loadActiveCalls().filter((c) => c.category === category);
+}
+
+export function loadCallsByLocation(locationName: string): Call[] {
+  const lower = locationName.toLowerCase();
+  return loadActiveCalls().filter((c) =>
+    c.location?.presetName?.toLowerCase().includes(lower) ||
+    c.location?.customName?.toLowerCase().includes(lower)
+  );
+}
+
+export function createCall(callInput: Omit<Call, "id" | "acceptedCount" | "halfwayNotified" | "status" | "createdAt" | "updatedAt">): Call {
+  const now = new Date().toISOString();
+  const newCall: Call = {
+    ...callInput,
+    id: `call-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    acceptedCount: 0,
+    halfwayNotified: false,
+    status: "active",
+    createdAt: now,
+    updatedAt: now,
+  };
+  const current = loadAllCalls();
+  const updated = [newCall, ...current];
+  saveAllCalls(updated);
+  return newCall;
+}
+
+export function updateCall(callId: string, updates: Partial<Omit<Call, "id" | "authorEntryNumber" | "createdAt">>): Call | null {
+  const calls = loadAllCalls();
+  const index = calls.findIndex((c) => c.id === callId);
+  if (index === -1) return null;
+
+  const now = new Date().toISOString();
+  const updatedCall = { ...calls[index], ...updates, updatedAt: now };
+  calls[index] = updatedCall;
+  saveAllCalls(calls);
+  return updatedCall;
+}
+
+export function deleteCall(callId: string): boolean {
+  const calls = loadAllCalls();
+  const index = calls.findIndex((c) => c.id === callId);
+  if (index === -1) return false;
+
+  // Mark as deleted instead of removing to preserve request history
+  calls[index] = { ...calls[index], status: "deleted", updatedAt: new Date().toISOString() };
+  saveAllCalls(calls);
+
+  // Also clean up pending requests for this call
+  const requests = loadAllRequests();
+  const updatedRequests = requests.map((r) =>
+    r.callId === callId && r.status === "pending" ? { ...r, status: "cancelled" as RequestStatus, updatedAt: new Date().toISOString() } : r
+  );
+  saveAllRequests(updatedRequests);
+
+  return true;
+}
+
+/* ---------------------------------------------------------------------------
+ * Join Requests
+ * ------------------------------------------------------------------------- */
+
+export function loadRequestsForCall(callId: string): JoinRequest[] {
+  return loadAllRequests()
+    .filter((r) => r.callId === callId)
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+}
+
+export function loadRequestsByRequester(entryNumber: string): JoinRequest[] {
+  return loadAllRequests()
+    .filter((r) => r.requesterEntryNumber === entryNumber)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+
+export function loadPendingRequestsForCall(callId: string): JoinRequest[] {
+  return loadRequestsForCall(callId).filter((r) => r.status === "pending");
+}
+
+export function loadAcceptedRequestsForCall(callId: string): JoinRequest[] {
+  return loadRequestsForCall(callId).filter((r) => r.status === "accepted");
+}
+
+export function createJoinRequest(
+  callId: string,
+  requesterEntryNumber: string,
+  requesterName: string,
+  requesterAvatarUrl?: string
+): JoinRequest | { error: string } {
+  const call = loadCallById(callId);
+  if (!call) return { error: "Call not found" };
+
+  if (call.status !== "active") return { error: "This call is no longer accepting requests" };
+  if (call.authorEntryNumber === requesterEntryNumber) return { error: "You cannot join your own call" };
+  if (call.acceptedCount >= call.capacity) return { error: "This call is full" };
+
+  // Check for existing request
+  const existing = loadAllRequests().find(
+    (r) => r.callId === callId && r.requesterEntryNumber === requesterEntryNumber && r.status !== "cancelled"
+  );
+  if (existing) return { error: "You have already requested to join this call" };
+
+  const now = new Date().toISOString();
+  const newRequest: JoinRequest = {
+    id: `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    callId,
+    requesterEntryNumber,
+    requesterName,
+    requesterAvatarUrl,
+    status: "pending",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const requests = loadAllRequests();
+  requests.push(newRequest);
+  saveAllRequests(requests);
+
+  // Notify the creator
+  const session = getSessionSafe();
+  if (session) {
+    addCallNotification({
+      type: "join-request",
+      recipientEntryNumber: call.authorEntryNumber,
+      actorEntryNumber: requesterEntryNumber,
+      actorName: requesterName,
+      actorAvatarUrl: requesterAvatarUrl,
+      callId,
+      callTitle: call.title,
+      requestId: newRequest.id,
+      createdAt: now,
+      read: false,
+    });
+  }
+
+  return newRequest;
+}
+
+/**
+ * Authorization guard: can the given user participate in messaging for this call?
+ * Returns true for the call creator and for any accepted participant.
+ */
+export function canMessageInCall(call: Call, entryNumber: string): boolean {
+  const normalized = entryNumber.trim().toUpperCase();
+  if (!normalized) return false;
+  if (call.authorEntryNumber === normalized) return true;
+  // Check accepted requests for this call
+  return loadAcceptedRequestsForCall(call.id).some((r) => r.requesterEntryNumber === normalized);
+}
+
+export function updateJoinRequest(requestId: string, status: RequestStatus): JoinRequest | null {
+  const requests = loadAllRequests();
+  const index = requests.findIndex((r) => r.id === requestId);
+  if (index === -1) return null;
+
+  const request = requests[index];
+  // Guard: if request is already accepted or ignored, return null (prevent double handling)
+  if (request.status !== "pending") return null;
+
+  const call = loadCallById(request.callId);
+  if (!call) return null;
+
+  const now = new Date().toISOString();
+
+  // If accepting, check capacity
+  if (status === "accepted") {
+    if (call.acceptedCount >= call.capacity) return null;
+
+    // Atomically increment accepted count
+    const calls = loadAllCalls();
+    const callIndex = calls.findIndex((c) => c.id === request.callId);
+    if (callIndex !== -1) {
+      calls[callIndex] = {
+        ...calls[callIndex],
+        acceptedCount: calls[callIndex].acceptedCount + 1,
+        status: calls[callIndex].acceptedCount + 1 >= calls[callIndex].capacity ? "full" : "active",
+        updatedAt: now,
+      };
+      saveAllCalls(calls);
+    }
+  }
+
+  requests[index] = { ...request, status, updatedAt: now };
+  saveAllRequests(requests);
+
+  // Remove the join request notification now that it has been handled
+  deleteNotificationByRequestId(requestId);
+
+  // Notify the requester
+  const session = getSessionSafe();
+  if (session) {
+    if (status === "accepted") {
+      addCallNotification({
+        type: "request-accepted",
+        recipientEntryNumber: request.requesterEntryNumber,
+        actorEntryNumber: call.authorEntryNumber,
+        actorName: call.authorName,
+        actorAvatarUrl: call.authorAvatarUrl,
+        callId: call.id,
+        callTitle: call.title,
+        createdAt: now,
+        read: false,
+      });
+
+      // Open a chat between creator and accepted participant using the canonical
+      // storage.ts function. This uses the deterministic pair chatId so a given
+      // Call+participant pair yields exactly ONE conversation — no duplicates.
+      // The initial "accepted" message goes through appendChatMessage which:
+      //   - writes to the correct per-user key (sparks_messages_v1_<ENTRY>)
+      //   - calls syncChatToFirestore for both the chat doc and the message
+      //   - emits a realtime event for cross-tab/browser sync
+      openOrCreateDirectChat({
+        currentUserEntry: call.authorEntryNumber,
+        currentUserName: call.authorName,
+        targetEntry: request.requesterEntryNumber,
+        targetName: request.requesterName,
+        initialMessage: `Hey! You've been accepted to join "${call.title}". Let's coordinate!`,
+      });
+    } else if (status === "ignored") {
+      addCallNotification({
+        type: "request-ignored",
+        recipientEntryNumber: request.requesterEntryNumber,
+        actorEntryNumber: call.authorEntryNumber,
+        actorName: call.authorName,
+        callId: call.id,
+        callTitle: call.title,
+        createdAt: now,
+        read: false,
+      });
+    }
+  }
+
+  return requests[index];
+}
+
+export function cancelJoinRequest(requestId: string, requesterEntryNumber: string): boolean {
+  const requests = loadAllRequests();
+  const index = requests.findIndex((r) => r.id === requestId && r.requesterEntryNumber === requesterEntryNumber);
+  if (index === -1) return false;
+
+  requests[index] = { ...requests[index], status: "cancelled", updatedAt: new Date().toISOString() };
+  saveAllRequests(requests);
+  return true;
+}
+
+/* ---------------------------------------------------------------------------
+ * Notifications for Sparks Connect
+ * Uses the main notification system from storage.ts
+ * ------------------------------------------------------------------------- */
+
+export function addCallNotification(params: {
+  type: "join-request" | "request-accepted" | "request-ignored" | "call-expired";
+  recipientEntryNumber: string;
+  actorEntryNumber: string;
+  actorName: string;
+  actorAvatarUrl?: string;
+  callId: string;
+  callTitle: string;
+  requestId?: string; // For join-request: the JoinRequest ID to act on
+  createdAt: string;
+  read: boolean;
+}): void {
+  addNotification({
+    type: params.type,
+    recipientEntryNumber: params.recipientEntryNumber,
+    actorEntryNumber: params.actorEntryNumber,
+    actorName: params.actorName,
+    actorAvatarUrl: params.actorAvatarUrl,
+    callId: params.callId,
+    callTitle: params.callTitle,
+    requestId: params.requestId,
+    createdAt: params.createdAt,
+    read: params.read,
+  });
+}
+
+export { loadNotifications as loadConnectNotifications } from "./storage";
+export { markNotificationAsRead as markConnectNotificationAsRead } from "./storage";
+export { markAllNotificationsAsRead as markAllConnectNotificationsAsRead } from "./storage";
+export { openOrCreateDirectChat } from "./storage";
+
+/* ---------------------------------------------------------------------------
+ * Expiry Processing
+ * ------------------------------------------------------------------------- */
+
+export function processExpiredCalls(): { expired: Call[]; halfwayNotified: Call[] } {
+  const calls = loadAllCalls();
+  const now = new Date();
+  const expired: Call[] = [];
+  const halfwayNotified: Call[] = [];
+
+  for (const call of calls) {
+    if (call.status !== "active") continue;
+
+    // Check if fully expired
+    if (isExpired(call.expiresAt)) {
+      const updatedCall = { ...call, status: "expired" as CallStatus, updatedAt: now.toISOString() };
+      const callIndex = calls.findIndex((c) => c.id === call.id);
+      if (callIndex !== -1) {
+        calls[callIndex] = updatedCall;
+      }
+      expired.push(updatedCall);
+
+      // Cancel all pending requests
+      const requests = loadAllRequests();
+      const updatedRequests = requests.map((r) =>
+        r.callId === call.id && r.status === "pending" ? { ...r, status: "cancelled" as RequestStatus, updatedAt: now.toISOString() } : r
+      );
+      saveAllRequests(updatedRequests);
+
+      // Notify creator
+      addCallNotification({
+        type: "call-expired",
+        recipientEntryNumber: call.authorEntryNumber,
+        actorEntryNumber: "system",
+        actorName: "Sparks Connect",
+        callId: call.id,
+        callTitle: call.title,
+        createdAt: now.toISOString(),
+        read: false,
+      });
+    } else if (!call.halfwayNotified) {
+      // Check halfway point
+      const createdAt = new Date(call.createdAt);
+      const expiresAt = new Date(call.expiresAt);
+      const halfwayTime = createdAt.getTime() + (expiresAt.getTime() - createdAt.getTime()) / 2;
+
+      if (now.getTime() >= halfwayTime) {
+        // Check if call has any requests
+        const hasRequests = loadAllRequests().some((r) => r.callId === call.id && r.status !== "cancelled");
+
+        if (!hasRequests) {
+          // Auto-expire due to no requests
+          const updatedCall = { ...call, status: "expired" as CallStatus, updatedAt: now.toISOString(), halfwayNotified: true };
+          const callIndex = calls.findIndex((c) => c.id === call.id);
+          if (callIndex !== -1) {
+            calls[callIndex] = updatedCall;
+          }
+          expired.push(updatedCall);
+
+          // Notify creator
+          addCallNotification({
+            type: "call-expired",
+            recipientEntryNumber: call.authorEntryNumber,
+            actorEntryNumber: "system",
+            actorName: "Sparks Connect",
+            callId: call.id,
+            callTitle: call.title,
+            createdAt: now.toISOString(),
+            read: false,
+          });
+        } else {
+          // Just mark as halfway notified
+          const updatedCall = { ...call, halfwayNotified: true, updatedAt: now.toISOString() };
+          const callIndex = calls.findIndex((c) => c.id === call.id);
+          if (callIndex !== -1) {
+            calls[callIndex] = updatedCall;
+          }
+          halfwayNotified.push(updatedCall);
+        }
+      }
+    }
+  }
+
+  if (expired.length > 0 || halfwayNotified.length > 0) {
+    saveAllCalls(calls);
+  }
+
+  return { expired, halfwayNotified };
+}
+
+/* ---------------------------------------------------------------------------
+ * Capacity & Seat Management
+ * ------------------------------------------------------------------------- */
+
+export function getSeatsFilled(call: Call): { filled: number; total: number; percentage: number } {
+  return {
+    filled: call.acceptedCount,
+    total: call.capacity,
+    percentage: call.capacity > 0 ? (call.acceptedCount / call.capacity) * 100 : 0,
+  };
+}
+
+export function isCallFull(call: Call): boolean {
+  return call.acceptedCount >= call.capacity;
+}
+
+export function canAcceptMore(call: Call): boolean {
+  return call.acceptedCount < call.capacity && call.status === "active";
+}
+
+/* ---------------------------------------------------------------------------
+ * Search & Filter
+ * ------------------------------------------------------------------------- */
+
+export function searchCalls(query: string, filters?: {
+  category?: CallCategory;
+  location?: string;
+  visibilityScope?: VisibilityScope;
+  currentUserEntry?: string;
+}): Call[] {
+  let calls = loadActiveCalls();
+
+  // Text search
+  if (query.trim()) {
+    const lower = query.toLowerCase().trim();
+    calls = calls.filter(
+      (c) =>
+        c.title.toLowerCase().includes(lower) ||
+        c.description?.toLowerCase().includes(lower) ||
+        c.additionalDetails?.toLowerCase().includes(lower) ||
+        c.destination?.toLowerCase().includes(lower) ||
+        c.purpose?.toLowerCase().includes(lower) ||
+        c.eventName?.toLowerCase().includes(lower) ||
+        c.taskDescription?.toLowerCase().includes(lower) ||
+        c.resourceRequired?.toLowerCase().includes(lower)
+    );
+  }
+
+  // Category filter
+  if (filters?.category) {
+    calls = calls.filter((c) => c.category === filters.category);
+  }
+
+  // Location filter
+  if (filters?.location) {
+    const lower = filters.location.toLowerCase();
+    calls = calls.filter(
+      (c) =>
+        c.location?.presetName?.toLowerCase().includes(lower) ||
+        c.location?.customName?.toLowerCase().includes(lower)
+    );
+  }
+
+  // Visibility filter for study notes
+  if (filters?.visibilityScope && filters.currentUserEntry) {
+    const userProfile = getPublicProfile(filters.currentUserEntry);
+    calls = calls.filter((c) => {
+      if (c.category !== "study-notes") return true;
+      const scope = c.visibilityScope || "any-degree";
+      if (scope === "any-degree") return true;
+      if (scope === "any-year") return true; // All years can see
+      if (scope === "my-year") {
+        // Would need user's year - for now allow all
+        return true;
+      }
+      return true;
+    });
+  }
+
+  return calls;
+}
+
+/* ---------------------------------------------------------------------------
+ * Validation Helpers
+ * ------------------------------------------------------------------------- */
+
+export function validateCallInput(call: Partial<Call>, category: CallCategory): { valid: boolean; errors: string[] } {
+  const errors: string[] = [];
+
+  if (!call.title?.trim()) errors.push("Title is required");
+  if (call.title && call.title.length > 80) errors.push("Title must be 80 characters or less");
+  if (!call.capacity || call.capacity < 1) errors.push("Capacity must be at least 1");
+  if (call.capacity && call.capacity > 100) errors.push("Capacity cannot exceed 100");
+  if (!call.expiresAt) errors.push("Expiry duration is required");
+
+  const durationHours = call.expiresAt ? Math.ceil((new Date(call.expiresAt).getTime() - Date.now()) / (1000 * 60 * 60)) : 0;
+  if (durationHours > 72) errors.push("Maximum expiry duration is 3 days (72 hours)");
+
+  // Category-specific validation
+  switch (category) {
+    case "trips":
+      if (!call.destination?.trim()) errors.push("Destination is required");
+      if (!call.dateTime) errors.push("Date & Time is required");
+      break;
+    case "meetups":
+      if (!call.purpose?.trim()) errors.push("Purpose of meetup is required");
+      if (!call.location) errors.push("Location is required");
+      if (!call.dateTime) errors.push("Date & Time is required");
+      break;
+    case "event-preparation":
+      if (!call.eventName?.trim()) errors.push("Event name is required");
+      if (!call.helpNeeded?.trim()) errors.push("Help needed description is required");
+      if (!call.location) errors.push("Location is required");
+      if (!call.dateTime) errors.push("Date & Time is required");
+      break;
+    case "party-invites":
+      if (!call.purpose?.trim()) errors.push("Purpose / type of gathering is required");
+      if (!call.location) errors.push("Location is required");
+      if (!call.dateTime) errors.push("Date & Time is required");
+      break;
+    case "temporary-recruitment":
+      if (!call.taskDescription?.trim()) errors.push("Task description is required");
+      if (!call.dateTime) errors.push("Date & Time is required");
+      if (!call.compensation?.trim()) errors.push("Compensation/return is required");
+      break;
+    case "study-notes":
+      if (!call.resourceRequired?.trim()) errors.push("Resource required is required");
+      if (!call.visibilityScope) errors.push("Visibility scope is required");
+      break;
+  }
+
+  // Location validation
+  if (call.location?.presetId) {
+    const preset = PRESET_LOCATIONS.find((p) => p.id === call.location?.presetId);
+    if (preset?.hasRoomNumber && call.location?.roomNumber) {
+      if (!validateRoomNumber(call.location.roomNumber, preset.roomMaxLength || 10)) {
+        errors.push(`Room number must be ${preset.roomMaxLength || 10} characters max and alphanumeric`);
+      }
+    }
+    if (preset?.id === "sab") {
+      if (!call.location?.extraFields?.sabBlock) errors.push("SAB Block is required");
+      if (!call.location?.extraFields?.sabFloor) errors.push("SAB Floor number is required");
+    }
+    if (["beas-hostel", "chenab-hostel", "sutlej-hostel"].includes(preset?.id || "")) {
+      if (!call.location?.extraFields?.hostelWing) errors.push("Hostel wing (East/West) is required");
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+// Re-export PRESET_LOCATIONS for validation
+import { PRESET_LOCATIONS, validateRoomNumber } from "./connect";
+export { PRESET_LOCATIONS, validateRoomNumber };

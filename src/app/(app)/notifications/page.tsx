@@ -1,0 +1,338 @@
+"use client";
+
+import { useEffect, useState, useMemo, useCallback } from "react";
+import { useRouter } from "next/navigation";
+import { Session } from "@/types/index";
+import { getSession } from "@/lib/auth";
+import {
+  loadSparks,
+  loadNotifications,
+  markNotificationAsRead,
+  markAllNotificationsAsRead,
+  deleteNotification,
+  Notification,
+} from "@/lib/storage";
+import { Bell, Heart, MessageCircle, Sparkles, Trash2, CheckCheck, UserPlus, UserMinus, Shield, Clock, Check, X } from "lucide-react";
+import {
+  updateJoinRequest,
+  loadCallById,
+  canAcceptMore,
+} from "@/lib/connect-storage";
+import { toast } from "sonner";
+
+export default function NotificationsPage() {
+  const router = useRouter();
+  const [session, setSession] = useState<Session | null>(null);
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+
+  useEffect(() => {
+    const s = getSession();
+    if (!s) {
+      router.replace("/");
+      return;
+    }
+    setSession(s);
+    setNotifications(loadNotifications());
+
+    // Listen for notification updates
+    const handleUpdate = () => setNotifications(loadNotifications());
+    window.addEventListener("sparks:notifications-updated", handleUpdate);
+    window.addEventListener("storage", handleUpdate);
+    return () => {
+      window.removeEventListener("sparks:notifications-updated", handleUpdate);
+      window.removeEventListener("storage", handleUpdate);
+    };
+  }, [router]);
+
+  const handleNotificationClick = useCallback(
+    (notification: Notification) => {
+      if (!session) return;
+
+      // Mark as read
+      markNotificationAsRead(notification.id);
+      setNotifications(loadNotifications());
+
+      // Navigate based on type
+      if (notification.type === "message") {
+        router.push("/chat");
+      } else if (notification.type === "like" || notification.type === "comment") {
+        if (notification.sparkId) {
+          router.push(`/sparks/${notification.sparkId}`);
+        }
+      } else if (notification.type === "join-request") {
+        // Go to Connect page where the call is displayed
+        if (notification.callId) router.push("/connect#my-calls");
+      } else if (notification.type === "request-accepted" || notification.type === "request-ignored") {
+        if (notification.callId) router.push("/connect#my-requests");
+      } else if (notification.type === "call-expired") {
+        if (notification.callId) router.push("/connect#my-calls");
+      }
+    },
+    [router, session]
+  );
+
+  const handleMarkAllRead = useCallback(() => {
+    markAllNotificationsAsRead();
+    setNotifications(loadNotifications());
+  }, []);
+
+  const handleDelete = useCallback((id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    deleteNotification(id);
+  }, []);
+
+  // Handle Accept/Ignore for join requests directly from notification
+  const handleAcceptRequest = useCallback(
+    (notification: Notification, e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!notification.requestId || !notification.callId) return;
+
+      const call = loadCallById(notification.callId);
+      if (!call) {
+        toast.error("Call not found");
+        return;
+      }
+
+      if (!canAcceptMore(call)) {
+        toast.error("Call is full");
+        return;
+      }
+
+      updateJoinRequest(notification.requestId, "accepted");
+      toast.success("Request accepted");
+      setNotifications(loadNotifications());
+    },
+    []
+  );
+
+  const handleIgnoreRequest = useCallback(
+    (notification: Notification, e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!notification.requestId || !notification.callId) return;
+
+      updateJoinRequest(notification.requestId, "ignored");
+      toast.info("Request ignored");
+      setNotifications(loadNotifications());
+    },
+    []
+  );
+
+  const unreadCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+
+  const getIconForType = (type: Notification["type"]) => {
+    switch (type) {
+      case "like":
+        return <Heart className="w-4 h-4" />;
+      case "comment":
+        return <MessageCircle className="w-4 h-4" />;
+      case "message":
+        return <MessageCircle className="w-4 h-4" />;
+      case "follow":
+        return <Sparkles className="w-4 h-4" />;
+      case "join-request":
+        return <UserPlus className="w-4 h-4" />;
+      case "request-accepted":
+        return <Check className="w-4 h-4" />;
+      case "request-ignored":
+        return <UserMinus className="w-4 h-4" />;
+      case "call-expired":
+        return <Clock className="w-4 h-4" />;
+      default:
+        return <Bell className="w-4 h-4" />;
+    }
+  };
+
+  const getIconColor = (type: Notification["type"]) => {
+    switch (type) {
+      case "like":
+        return "text-[var(--accent)]";
+      case "comment":
+        return "text-[var(--accent-secondary)]";
+      case "message":
+        return "text-[var(--spark-gold)]";
+      case "join-request":
+        return "text-[var(--spark-gold)]";
+      case "request-accepted":
+        return "text-[var(--success)]";
+      case "request-ignored":
+        return "text-[var(--error)]";
+      case "call-expired":
+        return "text-[var(--error)]";
+      default:
+        return "text-[var(--fg-muted)]";
+    }
+  };
+
+  const formatTime = (iso: string) => {
+    const diffMs = Date.now() - new Date(iso).getTime();
+    const mins = Math.floor(diffMs / 60000);
+    if (mins < 1) return "now";
+    if (mins < 60) return `${mins}m ago`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}h ago`;
+    return new Date(iso).toLocaleDateString();
+  };
+
+  if (!session) {
+    return (
+      <div className="flex-1 flex items-center justify-center">
+        <p className="text-[var(--fg-muted)]">Loading...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4 pb-24">
+      <div className="flex items-center justify-between mb-4">
+        <h2 className="text-xl font-semibold text-[var(--fg)] font-[family-name:var(--font-space-grotesk)]">
+          Notifications
+        </h2>
+        <div className="flex items-center gap-3">
+          {unreadCount > 0 && (
+            <>
+              <span className="text-xs text-[var(--accent)] font-medium">
+                {unreadCount} unread
+              </span>
+              <button
+                type="button"
+                onClick={handleMarkAllRead}
+                className="inline-flex items-center gap-1 text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors cursor-pointer"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                Mark all read
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {notifications.length === 0 ? (
+        <div className="text-center py-10 text-[var(--fg-muted)]">
+          <Bell className="w-8 h-8 mx-auto mb-2 opacity-50" />
+          <p>No notifications yet.</p>
+          <p className="text-xs mt-1">Likes, comments and messages will show up here.</p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {notifications.map((notification) => {
+            // Resolve actor name + avatar from the live spark if still available
+            const actorSpark = loadSparks().find(
+              (s) => s.authorEntryNumber === notification.actorEntryNumber
+            );
+            const actorName = actorSpark?.authorName || notification.actorName;
+
+            // Get spark title
+            const spark = loadSparks().find((s) => s.id === notification.sparkId);
+            const sparkTitle = spark?.title || notification.sparkTitle || "a Spark";
+
+            const actionText =
+              notification.type === "like"
+                ? "liked your Spark"
+                : notification.type === "comment"
+                ? "commented on your Spark"
+                : notification.type === "message"
+                ? "sent you a message"
+                : notification.type === "follow"
+                ? "followed you"
+                : notification.type === "join-request"
+                ? "requested to join your Call"
+                : notification.type === "request-accepted"
+                ? "accepted your request to join"
+                : notification.type === "request-ignored"
+                ? "ignored your request"
+                : notification.type === "call-expired"
+                ? "expired due to no requests"
+                : "sent a notification";
+
+            // Title to display
+            const displayTitle =
+              notification.type === "like" || notification.type === "comment"
+                ? sparkTitle
+                : notification.type === "message"
+                ? notification.sparkTitle || ""
+                : notification.callTitle || "";
+
+            return (
+              <div key={notification.id} className="relative group">
+                <button
+                  onClick={() => handleNotificationClick(notification)}
+                  onMouseEnter={() => {
+                    if (!notification.read) {
+                      markNotificationAsRead(notification.id);
+                      setNotifications(loadNotifications());
+                    }
+                  }}
+                  className={`w-full text-left p-3 rounded-[var(--radius-sm)] bg-[var(--bg-elevated)] border transition-all cursor-pointer ${
+                    notification.read
+                      ? "border-[var(--border)] hover:border-[var(--border-hover)]"
+                      : "border-[var(--accent)]/35 bg-[var(--accent-dim)]"
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <div
+                      className={`p-2 rounded-lg ${
+                        notification.read ? "bg-[var(--surface)]" : "bg-[var(--accent-dim)]"
+                      }`}
+                    >
+                      <span className={getIconColor(notification.type)}>
+                        {getIconForType(notification.type)}
+                      </span>
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 mb-0.5">
+                        <span className="text-sm font-medium text-[var(--fg)]">{actorName}</span>
+                        {!notification.read && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] flex-shrink-0" />
+                        )}
+                        <span className="text-[10px] text-[var(--fg-muted)] ml-auto shrink-0">
+                          {formatTime(notification.createdAt)}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[var(--fg-secondary)]">{actionText}</p>
+                      <p className="text-xs text-[var(--fg-muted)] mt-1 line-clamp-1">
+                        {displayTitle}
+                      </p>
+                    </div>
+                  </div>
+                </button>
+                {/* Action buttons for join-request notifications (show for all join-requests with requestId) */}
+                {notification.type === "join-request" && notification.requestId && (
+                  <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <button
+                      type="button"
+                      onClick={(e) => handleAcceptRequest(notification, e)}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-[var(--success)] hover:bg-[var(--success)]/90 transition-colors cursor-pointer"
+                      aria-label="Accept join request"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => handleIgnoreRequest(notification, e)}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--fg-muted)] hover:text-[var(--error)] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--error)]/40 transition-colors cursor-pointer"
+                      aria-label="Ignore join request"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+                {/* Delete button on hover */}
+                <button
+                  type="button"
+                  onClick={(e) => handleDelete(notification.id, e)}
+                  className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 p-1 rounded text-[var(--fg-muted)] hover:text-[var(--error)] hover:bg-[var(--surface)] transition-all cursor-pointer"
+                  aria-label="Delete notification"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
