@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Spark, Session } from "@/types/index";
 import { CATEGORIES, SEED_SPARKS } from "@/lib/constants";
-import { loadSparks, toggleSparkLike, toggleSavedSpark, loadSavedSparkIds, startOrOpenSparkChat, appendChatMessage } from "@/lib/storage";
+import { loadSparks, toggleSparkLike, toggleSavedSpark, loadSavedSparkIds, startOrOpenSparkChat, appendChatMessage, pullSparksFromFirestore } from "@/lib/storage";
 import { getSession } from "@/lib/auth";
 import { SparkCard } from "@/components/Sparks/SparkCard";
 import { Plus } from "lucide-react";
@@ -38,6 +38,11 @@ export default function HomePage() {
 
     const allSparks = loadSparks();
     setSparks(allSparks);
+
+    // Pull from Firestore for cross-device sync
+    pullSparksFromFirestore().then((merged) => {
+      setSparks(merged);
+    });
 
     const settings = loadSettings();
     setHoverZoomEnabled(settings.hoverZoom);

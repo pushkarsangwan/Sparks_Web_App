@@ -86,11 +86,9 @@ function NavLinksList({
 function MobileNavLinks({
   unreadTotal,
   unreadNotifications,
-  onCreateSpark,
 }: {
   unreadTotal: number;
   unreadNotifications: number;
-  onCreateSpark: () => void;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -141,14 +139,6 @@ function MobileNavLinks({
         <span>Connect</span>
       </Link>
 
-      <button
-        onClick={onCreateSpark}
-        aria-label="Create Spark"
-        className="flex items-center justify-center w-11 h-11 -mt-5 rounded-full bg-[#FCD34D] text-[#991B1B] shadow-lg shadow-[#FCD34D]/25 border-2 border-[var(--bg)] cursor-pointer"
-      >
-        <Plus className="w-5 h-5 stroke-[2.5]" />
-      </button>
-
       <Link
         href="/notifications"
         className={`relative flex flex-col items-center gap-0.5 px-2 py-1 text-[11px] ${
@@ -178,6 +168,18 @@ function MobileNavLinks({
         <span>Profile</span>
       </Link>
     </nav>
+  );
+}
+
+function MobileFab({ onCreateSpark }: { onCreateSpark: () => void }) {
+  return (
+    <button
+      onClick={onCreateSpark}
+      aria-label="Create Spark"
+      className="sm:hidden fixed bottom-20 right-4 z-40 w-12 h-12 rounded-full bg-[#FCD34D] text-[#991B1B] shadow-xl shadow-[#FCD34D]/40 border-2 border-[var(--bg)] cursor-pointer flex items-center justify-center animate-expandBR"
+    >
+      <Plus className="w-6 h-6 stroke-[2.5]" />
+    </button>
   );
 }
 
@@ -489,8 +491,8 @@ export default function AppLayout({
         <MobileNavLinks
           unreadTotal={unreadTotal}
           unreadNotifications={unreadNotifications}
-          onCreateSpark={() => setShowPublishPopup(true)}
         />
+        <MobileFab onCreateSpark={() => setShowPublishPopup(true)} />
       </Suspense>
 
       {/* Settings Modal */}

@@ -6,6 +6,8 @@ import { ArrowRight } from "lucide-react";
 import {
   createSession,
   EntryAlreadyRegisteredError,
+  EntryNameMismatchError,
+  getRemoteAccount,
   getReturningAccount,
   getSession,
   getStoredAccount,
@@ -121,11 +123,28 @@ export function EntryForm() {
           nextData.password,
           { requireName: true, requirePassword: true }
         );
+
+        // Check for remote account name mismatch
+        let entryNumberError = existing
+          ? `Entry number ${normalizedEntry} is already registered. Use a different entry number.`
+          : validation.fieldErrors.entryNumber;
+
+        if (normalizedEntry && normalizedEntry.length === 11 && !existing) {
+          // Check remote account for name consistency
+          getRemoteAccount(normalizedEntry).then((remoteAcc) => {
+            if (remoteAcc && remoteAcc.name && remoteAcc.name.toLowerCase() !== nextData.name.trim().toLowerCase()) {
+              setErrors((prev) => ({
+                ...prev,
+                name: `This entry number is registered as "${remoteAcc.name}" on another device. Please use the same name.`,
+                entryNumber: `Entry number ${normalizedEntry} is registered with a different name.`,
+              }));
+            }
+          });
+        }
+
         setErrors({
           name: validation.fieldErrors.name,
-          entryNumber: existing
-            ? `Entry number ${normalizedEntry} is already registered. Use a different entry number.`
-            : validation.fieldErrors.entryNumber,
+          entryNumber: entryNumberError,
           password: validation.fieldErrors.password,
           submit: "",
         });
@@ -233,6 +252,15 @@ export function EntryForm() {
           ...prev,
           entryNumber: error.message,
           submit: "",
+        }));
+      } else if (error instanceof EntryNameMismatchError) {
+        // Entry exists on another device with different name
+        setDuplicateEntry(normalizedEntry);
+        setErrors((prev) => ({
+          ...prev,
+          entryNumber: error.message,
+          submit: "",
+          name: error.message,
         }));
       } else {
         const message =

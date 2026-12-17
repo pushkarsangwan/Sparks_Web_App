@@ -1,7 +1,7 @@
 import { Chat, Comment, Message, MessageReplyPreview, Spark, SparkPreview } from "@/types/index";
 import { SEED_SPARKS } from "./constants";
 import { emitRealtimeEvent } from "./realtime";
-import { doc, setDoc } from "firebase/firestore";
+import { doc, setDoc, collection, getDocs, query, orderBy, limit } from "firebase/firestore";
 import { db } from "./firebase";
 
 // Get current user's entry number for user-specific storage
@@ -100,6 +100,57 @@ function notifySparksUpdated(): void {
   }
 }
 
+/** Sync a single Spark to Firestore for cross-device visibility */
+export function syncSparkToFirestore(spark: Spark): void {
+  if (typeof navigator !== "undefined" && !navigator.onLine) return;
+  try {
+    void setDoc(doc(db, "posts", spark.id), spark, { merge: true }).catch(() => {});
+  } catch {
+    // Ignore when offline or rules restrict
+  }
+}
+
+/** Pull Sparks from Firestore and merge with local */
+export async function pullSparksFromFirestore(): Promise<Spark[]> {
+  if (typeof window === "undefined") return loadSparks();
+  try {
+    const postsQuery = query(
+      collection(db, "posts"),
+      orderBy("createdAt", "desc"),
+      limit(100)
+    );
+    const snap = await Promise.race([
+      getDocs(postsQuery),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+    ]);
+    if (!snap || snap.empty) return loadSparks();
+
+    const remoteSparks: Spark[] = [];
+    snap.forEach((d) => {
+      const data = d.data() as Omit<Spark, "id"> & { id?: string };
+      remoteSparks.push({ ...data, id: data.id || d.id });
+    });
+
+    // Merge: remote wins for same ID, but keep local-only ones
+    const localSparks = loadSparks();
+    const byId = new Map<string, Spark>();
+    for (const s of localSparks) byId.set(s.id, s);
+    for (const s of remoteSparks) {
+      const existing = byId.get(s.id);
+      if (!existing || new Date(s.updatedAt).getTime() >= new Date(existing.updatedAt).getTime()) {
+        byId.set(s.id, s);
+      }
+    }
+    const merged = Array.from(byId.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    saveSparks(merged);
+    return merged;
+  } catch {
+    return loadSparks();
+  }
+}
+
 export function loadSparks(): Spark[] {
   if (typeof window === "undefined") return SEED_SPARKS;
   try {
@@ -140,6 +191,10 @@ export function addSpark(
   const current = loadSparks();
   const updated = [newSpark, ...current];
   saveSparks(updated);
+
+  // Sync to Firestore for cross-device visibility
+  syncSparkToFirestore(newSpark);
+
   return newSpark;
 }
 
