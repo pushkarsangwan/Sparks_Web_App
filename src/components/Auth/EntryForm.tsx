@@ -124,20 +124,29 @@ export function EntryForm() {
           { requireName: true, requirePassword: true }
         );
 
-        // Check for remote account name mismatch
+        // Check for remote account name mismatch or existing account
         let entryNumberError = existing
           ? `Entry number ${normalizedEntry} is already registered. Use a different entry number.`
           : validation.fieldErrors.entryNumber;
 
         if (normalizedEntry && normalizedEntry.length === 11 && !existing) {
-          // Check remote account for name consistency
+          // Check remote account for name consistency and existing registration
           getRemoteAccount(normalizedEntry).then((remoteAcc) => {
-            if (remoteAcc && remoteAcc.name && remoteAcc.name.toLowerCase() !== nextData.name.trim().toLowerCase()) {
-              setErrors((prev) => ({
-                ...prev,
-                name: `This entry number is registered as "${remoteAcc.name}" on another device. Please use the same name.`,
-                entryNumber: `Entry number ${normalizedEntry} is registered with a different name.`,
-              }));
+            if (remoteAcc) {
+              if (remoteAcc.name && remoteAcc.name.toLowerCase() !== nextData.name.trim().toLowerCase()) {
+                setErrors((prev) => ({
+                  ...prev,
+                  name: `This entry number is registered as "${remoteAcc.name}" on another device. Please use the same name.`,
+                  entryNumber: `Entry number ${normalizedEntry} is registered with a different name.`,
+                }));
+              } else {
+                // Entry exists remotely with same name - this is a returning user
+                setErrors((prev) => ({
+                  ...prev,
+                  entryNumber: `Entry number ${normalizedEntry} is already registered. Please sign in as a returning user.`,
+                }));
+                setDuplicateEntry(normalizedEntry);
+              }
             }
           });
         }

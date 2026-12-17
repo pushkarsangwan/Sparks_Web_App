@@ -243,10 +243,13 @@ export async function createSession(
   // Check if entry exists remotely and enforce name consistency
   const remoteAccount = await getRemoteAccount(normalizedEntry);
   if (remoteAccount) {
-    // Entry exists on another device - enforce name match
+    // Entry exists on another device - this is a returning user, not first-time
+    // Enforce name match
     if (remoteAccount.name && remoteAccount.name.toLowerCase() !== normalizedName.toLowerCase()) {
       throw new EntryNameMismatchError(normalizedEntry, remoteAccount.name);
     }
+    // Even if name matches, this should be a returning login, not first-time registration
+    throw new EntryAlreadyRegisteredError(normalizedEntry);
   }
 
   const now = new Date().toISOString();
