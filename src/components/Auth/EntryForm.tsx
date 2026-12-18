@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, CheckCircle, AlertCircle, Loader2 } from "lucide-react";
+import { ArrowRight, CheckCircle, AlertCircle, Loader2, User, Lock } from "lucide-react";
 import {
   createSession,
   EntryAlreadyRegisteredError,
@@ -47,6 +47,7 @@ export function EntryForm() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [statusNotice, setStatusNotice] = useState("");
   const [entryCheckStatus, setEntryCheckStatus] = useState<"idle" | "checking" | "available" | "registered">("idle");
+  const [cloudAccount, setCloudAccount] = useState<StoredAccount | null>(null);
   const entryCheckTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Check for existing session on mount
@@ -70,6 +71,7 @@ export function EntryForm() {
     const normalized = entryNumber.trim().toUpperCase();
     if (!normalized || normalized.length !== 11) {
       setEntryCheckStatus("idle");
+      setCloudAccount(null);
       return;
     }
 
@@ -80,27 +82,43 @@ export function EntryForm() {
 
     setEntryCheckStatus("checking");
 
-    // Debounce the cloud check - increased delay to allow Firestore propagation
+    // Debounce the cloud check
     entryCheckTimeoutRef.current = setTimeout(async () => {
       try {
         const exists = await checkRemoteEntryExists(normalized);
         if (exists) {
+          // Fetch the remote account to get the name for auto-fill
+          const remote = await getRemoteAccount(normalized);
+          setCloudAccount(remote);
           setEntryCheckStatus("registered");
+
           // Check if there's a local account for this entry
           const localAccount = getStoredAccount(normalized);
           if (!localAccount) {
-            setStatusNotice("This Entry Number is registered on another device. Switch to Returning User tab to sign in.");
+            setStatusNotice("This Entry Number is registered on another device. Switching to Returning User tab...");
+            // Auto-switch to returning user tab after a brief delay
+            setTimeout(() => {
+              switchToReturningFor(normalized);
+            }, 1500);
           }
         } else {
           setEntryCheckStatus("available");
+          setCloudAccount(null);
         }
       } catch {
         setEntryCheckStatus("idle");
+        setCloudAccount(null);
       }
     }, 300);
   }, []);
 
   const switchToFirstTime = () => {
+    // Prevent switching to first-time if cloud account exists for current entry
+    const normalized = formData.entryNumber.trim().toUpperCase();
+    if (normalized && cloudAccount) {
+      setStatusNotice("This Entry Number is already registered. Please use Returning User tab.");
+      return;
+    }
     setMode("first-time");
     setFormData({ name: "", entryNumber: "", password: "" });
     setErrors({ name: "", entryNumber: "", password: "", submit: "" });
@@ -108,10 +126,18 @@ export function EntryForm() {
     setHasInteracted(false);
     setEntryCheckStatus("idle");
     setStatusNotice("");
+    setCloudAccount(null);
   };
 
   const switchToReturningFor = (entryNumber: string) => {
-    const account = getStoredAccount(entryNumber) || returningAccount;
+    const normalized = entryNumber.trim().toUpperCase();
+    let account = getStoredAccount(normalized) || returningAccount;
+
+    // If no local account but cloud account exists, use cloud account
+    if (!account && cloudAccount && cloudAccount.entryNumber === normalized) {
+      account = cloudAccount;
+    }
+
     if (!account) return;
     setReturningAccount(account);
     setMode("returning");
@@ -130,6 +156,7 @@ export function EntryForm() {
   const handleForgotPassword = () => {
     resetLocalAuth();
     setReturningAccount(null);
+    setCloudAccount(null);
     setMode("first-time");
     setFormData({ name: "", entryNumber: "", password: "" });
     setErrors({ name: "", entryNumber: "", password: "", submit: "" });
@@ -250,6 +277,10 @@ export function EntryForm() {
     if (!existingLocal && validation.isValid) {
       try {
         cloudExists = await checkRemoteEntryExists(normalizedEntry);
+        if (cloudExists) {
+          const remote = await getRemoteAccount(normalizedEntry);
+          setCloudAccount(remote);
+        }
       } catch {
         // Ignore cloud check errors, proceed with local validation
       }
@@ -267,6 +298,12 @@ export function EntryForm() {
         password: validation.fieldErrors.password,
         submit: "",
       });
+      // Auto-switch to returning user tab if cloud account exists
+      if (cloudExists && cloudAccount) {
+        setTimeout(() => {
+          switchToReturningFor(normalizedEntry);
+        }, 1500);
+      }
       return;
     }
 
@@ -366,6 +403,9 @@ export function EntryForm() {
     }
   };
 
+  // Disable first-time tab if cloud account exists for the current entry
+  const firstTimeDisabled = !!(cloudAccount && formData.entryNumber.trim().toUpperCase() === cloudAccount.entryNumber);
+
   return (
     <div className="rounded-2xl bg-[var(--bg-elevated)]/95 border border-[var(--border)] p-6 shadow-[0_24px_64px_rgba(0,0,0,0.35)] backdrop-blur-sm">
       {/* New User / Returning User Tabs */}
@@ -373,8 +413,11 @@ export function EntryForm() {
         <button
           type="button"
           onClick={switchToFirstTime}
+          disabled={firstTimeDisabled}
           className={`flex-1 py-2 px-4 text-sm font-medium transition-colors ${
-            mode === "first-time"
+            firstTimeDisabled
+              ? "opacity-50 cursor-not-allowed"
+              : mode === "first-time"
               ? "text-[#991B1B] bg-[#FCD34D] border-b-2 border-[#FCD34D]"
               : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
           }`}
@@ -384,8 +427,8 @@ export function EntryForm() {
         <button
           type="button"
           onClick={() => {
-            if (returningAccount) {
-              switchToReturningFor(returningAccount.entryNumber);
+            if (returningAccount || cloudAccount) {
+              switchToReturningFor(returningAccount?.entryNumber || cloudAccount?.entryNumber || "");
             } else {
               setStatusNotice("No returning account found. Please register as a new user.");
             }
@@ -402,6 +445,20 @@ export function EntryForm() {
 
       {statusNotice && (
         <p className="text-xs text-[var(--accent-secondary)] text-center mb-3">{statusNotice}</p>
+      )}
+
+      {/* Cloud account indicator */}
+      {cloudAccount && mode === "first-time" && (
+        <div className="mb-4 p-3 rounded-lg bg-[var(--error)]/10 border border-[var(--error)]/30 flex items-center gap-2">
+          <AlertCircle className="w-5 h-5 text-[var(--error)] flex-shrink-0" />
+          <div className="flex-1">
+            <p className="text-sm font-medium text-[var(--error)]">Entry Number Already Registered</p>
+            <p className="text-xs text-[var(--fg-muted)] mt-0.5">
+              "{cloudAccount.name}" registered this entry number on another device.
+              Please use the <strong>Returning User</strong> tab to sign in.
+            </p>
+          </div>
+        </div>
       )}
 
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
@@ -556,14 +613,14 @@ export function EntryForm() {
               </button>
             </div>
           </>
-        ) : returningAccount ? (
+        ) : (returningAccount || cloudAccount) ? (
           <div className="text-center pt-1">
             <button
               type="button"
-              onClick={() => switchToReturningFor(returningAccount.entryNumber)}
+              onClick={() => switchToReturningFor(returningAccount?.entryNumber || cloudAccount?.entryNumber || "")}
               className="text-xs text-[var(--spark-text)] hover:text-[var(--spark-text)] transition-colors cursor-pointer"
             >
-              Returning user ({returningAccount.entryNumber})? Sign in
+              Returning user ({returningAccount?.entryNumber || cloudAccount?.entryNumber})? Sign in
             </button>
           </div>
         ) : null}
