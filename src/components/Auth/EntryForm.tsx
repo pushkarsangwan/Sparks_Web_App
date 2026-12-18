@@ -80,7 +80,7 @@ export function EntryForm() {
 
     setEntryCheckStatus("checking");
 
-    // Debounce the cloud check
+    // Debounce the cloud check - increased delay to allow Firestore propagation
     entryCheckTimeoutRef.current = setTimeout(async () => {
       try {
         const exists = await checkRemoteEntryExists(normalized);
@@ -244,12 +244,25 @@ export function EntryForm() {
       ? getStoredAccount(normalizedEntry)
       : null;
 
-    if (!validation.isValid || existingLocal) {
-      setDuplicateEntry(existingLocal ? normalizedEntry : null);
+    // Additional cloud check as safety net - check if entry exists remotely
+    // This catches cases where entry was created on another device but local check didn't catch it
+    let cloudExists = false;
+    if (!existingLocal && validation.isValid) {
+      try {
+        cloudExists = await checkRemoteEntryExists(normalizedEntry);
+      } catch {
+        // Ignore cloud check errors, proceed with local validation
+      }
+    }
+
+    if (!validation.isValid || existingLocal || cloudExists) {
+      setDuplicateEntry(existingLocal ? normalizedEntry : (cloudExists ? normalizedEntry : null));
       setErrors({
         name: validation.fieldErrors.name,
         entryNumber: existingLocal
           ? `Entry number ${normalizedEntry} is already registered. First-time login cannot reuse an existing entry number.`
+          : cloudExists
+          ? `Entry number ${normalizedEntry} is already registered on another device. Please use Returning User tab to sign in.`
           : validation.fieldErrors.entryNumber,
         password: validation.fieldErrors.password,
         submit: "",

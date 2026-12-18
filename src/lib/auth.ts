@@ -244,7 +244,7 @@ export async function checkRemoteEntryExists(entryNumber: string): Promise<boole
     const userRef = doc(db, 'users', entryNumber);
     const snap = await Promise.race([
       getDoc(userRef),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
     ]);
     return Boolean(snap && snap.exists());
   } catch {
@@ -257,7 +257,7 @@ export async function getRemoteAccount(entryNumber: string): Promise<StoredAccou
     const userRef = doc(db, 'users', entryNumber);
     const snap = await Promise.race([
       getDoc(userRef),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
     ]);
     if (!snap || !snap.exists()) return null;
     const data = snap.data() as Partial<User> & { passwordHash?: string; lastLogin?: string; joinedAt?: string; createdAt?: string };
@@ -384,7 +384,7 @@ export async function createSession(
     const userDoc = doc(db, 'users', normalizedEntry);
     await Promise.race([
       setDoc(userDoc, user, { merge: true }),
-      new Promise<void>((resolve) => setTimeout(resolve, 2000)),
+      new Promise<void>((resolve) => setTimeout(resolve, 5000)),
     ]);
   } catch (err) {
     console.warn('Firestore user upsert skipped/failed (using local session):', err);
