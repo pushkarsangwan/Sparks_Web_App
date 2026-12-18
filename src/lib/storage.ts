@@ -4,6 +4,7 @@ import { emitRealtimeEvent } from "./realtime";
 import {
   doc,
   setDoc,
+  updateDoc,
   collection,
   getDocs,
   query,
@@ -13,7 +14,10 @@ import {
   onSnapshot,
   writeBatch,
   deleteDoc,
-  Timestamp
+  Timestamp,
+  arrayUnion,
+  arrayRemove,
+  getDoc
 } from "firebase/firestore";
 import { db } from "./firebase";
 
@@ -218,11 +222,14 @@ export async function toggleSparkLike(sparkId: string, entryNumber: string): Pro
     const likesSnap = await getDocs(likesQuery);
     const likesCount = likesSnap.size;
 
-    // Update spark's commentsCount in Firestore
-    await setDoc(doc(db, "posts", sparkId), {
+    // Update spark's likes array in Firestore - add/remove user from likes array
+    await updateDoc(doc(db, "posts", sparkId), {
+      likes: alreadyLiked
+        ? arrayRemove(normalizedEntry)
+        : arrayUnion(normalizedEntry),
       likesCount,
       updatedAt: Timestamp.now()
-    }, { merge: true });
+    });
 
     // Notify author
     const sparkSnap = await getDoc(doc(db, "posts", sparkId));
@@ -283,32 +290,60 @@ export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): ()
 
   try {
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
     const postsQuery = query(
       collection(db, "posts"),
       orderBy("createdAt", "desc"),
       limit(100)
     );
 
-    // Also listen to likes collection for like count updates
-    const likesQuery = query(collection(db, "likes"));
+    let remoteSparks: Spark[] = [];
+    let remoteLikes: Map<string, Set<string>> = new Map();
 
-    let currentRemoteSparks: Spark[] = [];
-    let currentLikes: Map<string, number> = new Map();
+    /**
+     * Merge remote sparks with local localStorage cache.
+     * Remote data takes precedence for existing sparks,
+     * but local-only additions are preserved.
+     */
+    const mergeAndNotify = () => {
+      const localSparks = loadSparks();
+      const mergedSparks: Spark[] = [];
+      const seenIds = new Set<string>();
 
-    const updateMerged = () => {
-      // Merge likes count into sparks (calculate from likes array or likes collection)
-      const merged = currentRemoteSparks.map(spark => ({
-        ...spark,
-        // likesCount is computed from likes array length, but we override with real-time count
-        // Note: Spark type doesn't have likesCount, we compute it on the fly for UI
-      }));
+      // First, process remote sparks (remote takes precedence for updates)
+      for (const remote of remoteSparks) {
+        seenIds.add(remote.id);
+        const local = localSparks.find(l => l.id === remote.id);
 
-      // If remote is empty, fall back to local cache (which has SEED_SPARKS)
-      const finalSparks = merged.length > 0 ? merged : loadSparks();
+        mergedSparks.push({
+          ...remote,
+          commentsCount: local?.commentsCount ?? remote.commentsCount ?? 0,
+          sharesCount: local?.sharesCount ?? remote.sharesCount ?? 0,
+          savesCount: local?.savesCount ?? remote.savesCount ?? 0,
+        });
+      }
 
-      // Update local cache
-      localStorage.setItem("sparks_posts_v1_global", JSON.stringify(finalSparks));
-      onUpdate(finalSparks);
+      // Preserve any local sparks not in remote (local-only additions)
+      for (const local of localSparks) {
+        if (!seenIds.has(local.id)) {
+          mergedSparks.push(local);
+        }
+      }
+
+      // Sort by createdAt descending
+      mergedSparks.sort((a, b) =>
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+
+      // Update localStorage cache
+      try {
+        localStorage.setItem("sparks_posts_v1_global", JSON.stringify(mergedSparks));
+      } catch {
+        // Ignore storage errors
+      }
+
+      // Notify subscribers
+      onUpdate(mergedSparks);
     };
 
     const unsubPosts = onSnapshot(
@@ -316,36 +351,50 @@ export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): ()
       (snapshot) => {
         if (debounceTimer) clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => {
-          currentRemoteSparks = [];
-          snapshot.forEach((d) => {
-            const data = d.data() as Omit<Spark, "id"> & { id?: string };
-            currentRemoteSparks.push({ ...data, id: data.id || d.id });
+          remoteSparks = [];
+          snapshot.forEach((doc) => {
+            const data = doc.data() as Omit<Spark, "id"> & { id?: string };
+            remoteSparks.push({ ...data, id: data.id || doc.id });
           });
-          updateMerged();
-        }, 100); // Reduced debounce for faster updates
+          mergeAndNotify();
+        }, 100);
       },
       (error) => {
         console.warn("Sparks real-time listener error:", error);
-        onUpdate(loadSparks());
+        // Gracefully fall back to localStorage cache on error
+        try {
+          const localSparks = loadSparks();
+          onUpdate(localSparks);
+        } catch {
+          onUpdate(SEED_SPARKS);
+        }
       }
     );
 
     const unsubLikes = onSnapshot(
-      likesQuery,
-      (snapshot) => {
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
-          currentLikes.clear();
-          snapshot.forEach((d) => {
-            const data = d.data() as { sparkId: string };
-            const current = currentLikes.get(data.sparkId) || 0;
-            currentLikes.set(data.sparkId, current + 1);
-          });
-          updateMerged();
-        }, 100);
-      },
-      (error) => {
-        console.warn("Likes real-time listener error:", error);
+      collection(db, "likes"),
+      {
+        next: (snapshot) => {
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            // Rebuild likes map from current snapshot
+            remoteLikes.clear();
+            snapshot.forEach((doc) => {
+              const data = doc.data() as { sparkId: string };
+              if (data.sparkId) {
+                if (!remoteLikes.has(data.sparkId)) {
+                  remoteLikes.set(data.sparkId, new Set());
+                }
+              }
+            });
+            mergeAndNotify();
+          }, 100);
+        },
+        error: (error) => {
+          console.warn("Likes real-time listener error:", error);
+          // Continue without likes updates, just use spark's likes array
+          mergeAndNotify();
+        }
       }
     );
 
@@ -357,8 +406,16 @@ export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): ()
     };
 
     SPARKS_LISTENERS.set(listenerKey, cleanup);
+    // Start listening immediately - don't wait
     return cleanup;
-  } catch {
+  } catch (error) {
+    console.warn("Failed to subscribe to sparks realtime:", error);
+    // Fall back to localStorage on any error
+    try {
+      onUpdate(loadSparks());
+    } catch {
+      onUpdate(SEED_SPARKS);
+    }
     return () => {};
   }
 }
@@ -1736,5 +1793,3 @@ export function startOrOpenSparkChat(params: {
     spark: params.spark,
   });
 }
-
-import { getDoc } from "firebase/firestore";

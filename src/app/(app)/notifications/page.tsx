@@ -10,6 +10,7 @@ import {
   markNotificationAsRead,
   markAllNotificationsAsRead,
   deleteNotification,
+  subscribeNotificationsRealtime,
 } from "@/lib/storage";
 import type { Notification } from "@/types/index";
 import { Bell, Heart, MessageCircle, Sparkles, Trash2, CheckCheck, UserPlus, UserMinus, Shield, Clock, Check, X } from "lucide-react";
@@ -36,11 +37,17 @@ export default function NotificationsPage() {
     setSession(s);
     setNotifications(loadNotifications());
 
-    // Listen for notification updates
+    // Set up real-time Firestore listener for cross-device sync
+    const unsubNotifs = subscribeNotificationsRealtime((remoteNotifs) => {
+      setNotifications(remoteNotifs);
+    });
+
+    // Also listen for local events as fallback
     const handleUpdate = () => setNotifications(loadNotifications());
     window.addEventListener("sparks:notifications-updated", handleUpdate);
     window.addEventListener("storage", handleUpdate);
     return () => {
+      unsubNotifs();
       window.removeEventListener("sparks:notifications-updated", handleUpdate);
       window.removeEventListener("storage", handleUpdate);
     };
