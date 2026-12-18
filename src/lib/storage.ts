@@ -17,7 +17,8 @@ import {
   Timestamp,
   arrayUnion,
   arrayRemove,
-  getDoc
+  getDoc as getDocFromFirestore,
+  runTransaction
 } from "firebase/firestore";
 import { db } from "./firebase";
 
@@ -195,62 +196,81 @@ export async function addSpark(
   return newSpark;
 }
 
-/** Toggle spark like - writes to Firestore likes collection FIRST */
+/** Toggle spark like - uses transaction for atomicity */
 export async function toggleSparkLike(sparkId: string, entryNumber: string): Promise<{ liked: boolean; likesCount: number }> {
   const normalizedEntry = entryNumber.trim().toUpperCase();
   const likeDocRef = doc(db, "likes", `${sparkId}_${normalizedEntry}`);
+  const sparkRef = doc(db, "posts", sparkId);
 
   try {
-    // Use a transaction-like approach: check current state, then write
-    const snap = await getDoc(likeDocRef);
-    const alreadyLiked = snap.exists();
+    return await runTransaction(db, async (transaction) => {
+      // Read the like document and spark document in transaction
+      const likeSnap = await transaction.get(likeDocRef);
+      const sparkSnap = await transaction.get(sparkRef);
 
-    if (alreadyLiked) {
-      // Unlike: delete the like document
-      await deleteDoc(likeDocRef);
-    } else {
-      // Like: create the like document
-      await setDoc(likeDocRef, {
-        sparkId,
-        userEntryNumber: normalizedEntry,
-        createdAt: Timestamp.now(),
+      if (!sparkSnap.exists()) {
+        throw new Error("Spark not found");
+      }
+
+      const alreadyLiked = likeSnap.exists();
+      const sparkData = sparkSnap.data() as Spark;
+
+      // Get current likes array
+      const currentLikes = sparkData.likes || [];
+
+      // Compute new state
+      const newLikes = alreadyLiked
+        ? currentLikes.filter((l) => l !== normalizedEntry)
+        : [...currentLikes, normalizedEntry];
+      const newLikesCount = newLikes.length;
+
+      // Write the like document
+      if (alreadyLiked) {
+        transaction.delete(likeDocRef);
+      } else {
+        transaction.set(likeDocRef, {
+          sparkId,
+          userEntryNumber: normalizedEntry,
+          createdAt: Timestamp.now(),
+        });
+      }
+
+      // Update the spark document with new likes array (count is derived from array length)
+      transaction.update(sparkRef, {
+        likes: newLikes,
+        updatedAt: Timestamp.now(),
       });
-    }
 
-    // Get updated count
-    const likesQuery = query(collection(db, "likes"), where("sparkId", "==", sparkId));
-    const likesSnap = await getDocs(likesQuery);
-    const likesCount = likesSnap.size;
+      // Prepare notification data (execute outside transaction)
+      const shouldNotify = sparkData.authorEntryNumber !== normalizedEntry;
+      const authorEntryNumber = sparkData.authorEntryNumber;
+      const sparkTitle = sparkData.title;
+      const actorName = (getSessionSafe()?.name) || normalizedEntry;
 
-    // Update spark's likes array in Firestore - add/remove user from likes array
-    await updateDoc(doc(db, "posts", sparkId), {
-      likes: alreadyLiked
-        ? arrayRemove(normalizedEntry)
-        : arrayUnion(normalizedEntry),
-      likesCount,
-      updatedAt: Timestamp.now()
-    });
-
-    // Notify author
-    const sparkSnap = await getDoc(doc(db, "posts", sparkId));
-    if (sparkSnap.exists()) {
-      const spark = sparkSnap.data() as Spark;
-      if (spark.authorEntryNumber !== normalizedEntry) {
-        const session = getSessionSafe();
+      return {
+        liked: !alreadyLiked,
+        likesCount: newLikesCount,
+        shouldNotify,
+        authorEntryNumber,
+        sparkTitle,
+        actorName
+      };
+    }).then(async (result) => {
+      // Send notification outside transaction
+      if (result.shouldNotify) {
         await addNotification({
           type: "like",
-          recipientEntryNumber: spark.authorEntryNumber,
+          recipientEntryNumber: result.authorEntryNumber,
           actorEntryNumber: normalizedEntry,
-          actorName: session?.name || normalizedEntry,
-          sparkId: spark.id,
-          callTitle: spark.title,
+          actorName: result.actorName,
+          sparkId,
+          callTitle: result.sparkTitle,
           createdAt: new Date().toISOString(),
           read: false,
         });
       }
-    }
-
-    return { liked: !alreadyLiked, likesCount };
+      return { liked: result.liked, likesCount: result.likesCount };
+    });
   } catch (err) {
     console.error("Failed to toggle like:", err);
     throw new Error("Failed to update like. Please try again.");
@@ -298,7 +318,6 @@ export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): ()
     );
 
     let remoteSparks: Spark[] = [];
-    let remoteLikes: Map<string, Set<string>> = new Map();
 
     /**
      * Merge remote sparks with local localStorage cache.
@@ -317,6 +336,7 @@ export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): ()
 
         mergedSparks.push({
           ...remote,
+          // likesCount computed from likes array length
           commentsCount: local?.commentsCount ?? remote.commentsCount ?? 0,
           sharesCount: local?.sharesCount ?? remote.sharesCount ?? 0,
           savesCount: local?.savesCount ?? remote.savesCount ?? 0,
@@ -371,37 +391,9 @@ export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): ()
       }
     );
 
-    const unsubLikes = onSnapshot(
-      collection(db, "likes"),
-      {
-        next: (snapshot) => {
-          if (debounceTimer) clearTimeout(debounceTimer);
-          debounceTimer = setTimeout(() => {
-            // Rebuild likes map from current snapshot
-            remoteLikes.clear();
-            snapshot.forEach((doc) => {
-              const data = doc.data() as { sparkId: string };
-              if (data.sparkId) {
-                if (!remoteLikes.has(data.sparkId)) {
-                  remoteLikes.set(data.sparkId, new Set());
-                }
-              }
-            });
-            mergeAndNotify();
-          }, 100);
-        },
-        error: (error) => {
-          console.warn("Likes real-time listener error:", error);
-          // Continue without likes updates, just use spark's likes array
-          mergeAndNotify();
-        }
-      }
-    );
-
     const cleanup = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
       unsubPosts();
-      unsubLikes();
       SPARKS_LISTENERS.delete(listenerKey);
     };
 
@@ -459,7 +451,7 @@ export async function updateSpark(
 
   try {
     const sparkRef = doc(db, "posts", sparkId);
-    const snap = await getDoc(sparkRef);
+    const snap = await getDocFromFirestore(sparkRef);
     if (!snap.exists()) return null;
 
     const spark = snap.data() as Spark;
@@ -512,7 +504,7 @@ export async function addComment(params: {
   if (!clean) return null;
 
   // Verify spark exists
-  const sparkSnap = await getDoc(doc(db, "posts", sparkId));
+  const sparkSnap = await getDocFromFirestore(doc(db, "posts", sparkId));
   if (!sparkSnap.exists()) return null;
 
   const now = Timestamp.now();
@@ -648,7 +640,7 @@ export async function toggleCommentLike(sparkId: string, commentId: string, entr
   const likeDocRef = doc(db, "comment_likes", `${commentId}_${normalizedEntry}`);
 
   try {
-    const snap = await getDoc(likeDocRef);
+    const snap = await getDocFromFirestore(likeDocRef);
     const alreadyLiked = snap.exists();
 
     if (alreadyLiked) {
@@ -787,7 +779,7 @@ export async function openOrCreateDirectChat(params: {
   try {
     // Check if chat exists in Firestore
     const chatRef = doc(db, "chats", chatId);
-    const chatSnap = await getDoc(chatRef);
+    const chatSnap = await getDocFromFirestore(chatRef);
 
     if (chatSnap.exists()) {
       const existingChat = chatSnap.data() as Chat;
@@ -1086,7 +1078,7 @@ export async function appendChatMessage(params: {
 
       // Update chat's lastMessage and unreadCount
       const chatRef = doc(db, "chats", chatId);
-      const chatSnap = await getDoc(chatRef);
+      const chatSnap = await getDocFromFirestore(chatRef);
 
       if (chatSnap.exists()) {
         const chat = chatSnap.data() as Chat;
@@ -1158,7 +1150,7 @@ export async function markChatAsRead(chatId: string, entryNumber: string): Promi
     // Actually we need to find messages where readBy does NOT contain the user
     // Firestore doesn't support "not-in" for arrays easily, so we'll update the chat's unreadCount
     const chatRef = doc(db, "chats", chatId);
-    const chatSnap = await getDoc(chatRef);
+    const chatSnap = await getDocFromFirestore(chatRef);
 
     if (chatSnap.exists()) {
       const chat = chatSnap.data() as Chat;
@@ -1206,7 +1198,7 @@ export async function toggleMessageReaction(
   const reactionRef = doc(db, "message_reactions", reactionKey);
 
   try {
-    const snap = await getDoc(reactionRef);
+    const snap = await getDocFromFirestore(reactionRef);
     const alreadyReacted = snap.exists();
 
     if (alreadyReacted) {
@@ -1234,7 +1226,7 @@ export async function deleteMessage(chatId: string, messageId: string): Promise<
 
     // Update chat's lastMessage if needed
     const chatRef = doc(db, "chats", chatId);
-    const chatSnap = await getDoc(chatRef);
+    const chatSnap = await getDocFromFirestore(chatRef);
     if (chatSnap.exists()) {
       const chat = chatSnap.data() as Chat;
       const messagesQuery = query(
