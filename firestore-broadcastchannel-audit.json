@@ -1,0 +1,122 @@
+[
+  {
+    "filePath": "src/lib/realtime.ts",
+    "operationType": "BroadcastChannel",
+    "collectionOrTopicName": "sparks_chat_realtime",
+    "context": "Cross-tab real-time sync for chat events (messages, typing indicators, read receipts). Creates a BroadcastChannel named 'sparks_chat_realtime' and uses postMessage to broadcast events to other tabs. Listens via addEventListener('message') to receive events from other tabs."
+  },
+  {
+    "filePath": "src/lib/realtime.ts",
+    "operationType": "BroadcastChannel",
+    "collectionOrTopicName": "sparks_chat_realtime",
+    "context": "postMessage usage - emits realtime events (message:new, typing:start, typing:stop, message:read) to other browser tabs via BroadcastChannel"
+  },
+  {
+    "filePath": "src/lib/realtime.ts",
+    "operationType": "BroadcastChannel",
+    "collectionOrTopicName": "sparks_chat_realtime",
+    "context": "onmessage/addEventListener('message') handler - receives broadcasted events from other tabs and filters by chatId before passing to onEvent callback"
+  },
+  {
+    "filePath": "src/lib/realtime.ts",
+    "operationType": "onSnapshot",
+    "collectionOrTopicName": "messages",
+    "context": "Real-time listener for messages in a specific chat. Queries messages collection with where('chatId', '==', chatId) ordered by createdAt asc. 500ms debounced. Used by subscribeChatRealtime for cross-device message sync."
+  },
+  {
+    "filePath": "src/lib/realtime.ts",
+    "operationType": "onSnapshot",
+    "collectionOrTopicName": "chats",
+    "context": "Real-time listener for user's chat list. Queries chats collection with where('participants', 'array-contains', entryNumber). 500ms debounced. Used by subscribeChatsListFirestore to sync chat list across devices."
+  },
+  {
+    "filePath": "src/lib/storage.ts",
+    "operationType": "onSnapshot",
+    "collectionOrTopicName": "posts",
+    "context": "Real-time listener for Sparks/Posts feed. Queries posts collection ordered by createdAt desc with limit(100). 500ms debounced. Used by subscribeSparksRealtime for cross-device Sparks feed sync."
+  },
+  {
+    "filePath": "src/lib/storage.ts",
+    "operationType": "onSnapshot",
+    "collectionOrTopicName": "chats",
+    "context": "Real-time listener for user's conversations. Queries chats collection with where('participants', 'array-contains', entryNumber). 500ms debounced. Used by subscribeChatsRealtime to sync chat list across devices."
+  },
+  {
+    "filePath": "src/lib/storage.ts",
+    "operationType": "onSnapshot",
+    "collectionOrTopicName": "messages",
+    "context": "Real-time listener for messages in a specific chat. Queries messages collection with where('chatId', '==', chatId) ordered by createdAt asc. 500ms debounced. Used by subscribeMessagesRealtime for cross-device message sync."
+  },
+  {
+    "filePath": "src/lib/connect-storage.ts",
+    "operationType": "onSnapshot",
+    "collectionOrTopicName": "connect_calls",
+    "context": "Real-time listener for Sparks Connect calls. Queries connect_calls collection ordered by createdAt desc with limit(100). 500ms debounced. Triggers pullCallsFromFirestore on changes. Used by subscribeCallsRealtime."
+  },
+  {
+    "filePath": "src/lib/auth.ts",
+    "operationType": "Firestore",
+    "collectionOrTopicName": "users",
+    "context": "getDoc operations - checkRemoteEntryExists, getRemoteAccount, fetchRemoteProfile. Reads user document by entryNumber for authentication, cross-device login, and profile lookup."
+  },
+  {
+    "filePath": "src/lib/auth.ts",
+    "operationType": "Firestore",
+    "collectionOrTopicName": "users",
+    "context": "setDoc operations - createSession, updateUserAvatar, updateUserProfile, syncAccountToCloud. Creates/updates user profile document with name, avatar, bio, passwordHash, stats. Uses merge: true."
+  },
+  {
+    "filePath": "src/lib/storage.ts",
+    "operationType": "Firestore",
+    "collectionOrTopicName": "posts",
+    "context": "setDoc - syncSparkToFirestore. Syncs individual Spark to Firestore for cross-device visibility. Uses merge: true."
+  },
+  {
+    "filePath": "src/lib/storage.ts",
+    "operationType": "Firestore",
+    "collectionOrTopicName": "posts",
+    "context": "getDocs - pullSparksFromFirestore, subscribeSparksRealtime. Queries posts collection ordered by createdAt desc with limit(100) for initial pull and real-time sync."
+  },
+  {
+    "filePath": "src/lib/storage.ts",
+    "operationType": "Firestore",
+    "collectionOrTopicName": "messages",
+    "context": "getDocs - pullMessagesFromFirestore, pullChatsFromFirestore. Queries messages collection with where('chatId', '==', chatId) ordered by createdAt asc for chat history sync."
+  },
+  {
+    "filePath": "src/lib/storage.ts",
+    "operationType": "Firestore",
+    "collectionOrTopicName": "chats",
+    "context": "getDocs - pullChatsFromFirestore. Queries chats collection with where('participants', 'array-contains', normalized) for user's conversation list sync."
+  },
+  {
+    "filePath": "src/lib/storage.ts",
+    "operationType": "Firestore",
+    "collectionOrTopicName": "chats",
+    "context": "setDoc - syncChatToFirestore. Syncs chat document to Firestore with merge: true for cross-device chat list visibility."
+  },
+  {
+    "filePath": "src/lib/storage.ts",
+    "operationType": "Firestore",
+    "collectionOrTopicName": "messages",
+    "context": "setDoc - syncChatToFirestore. Syncs individual message to Firestore with merge: true (strips pending flag)."
+  },
+  {
+    "filePath": "src/lib/connect-storage.ts",
+    "operationType": "Firestore",
+    "collectionOrTopicName": "connect_calls",
+    "context": "setDoc - syncCallToFirestore. Syncs Call document to Firestore with merge: true for cross-device visibility."
+  },
+  {
+    "filePath": "src/lib/connect-storage.ts",
+    "operationType": "Firestore",
+    "collectionOrTopicName": "connect_requests",
+    "context": "setDoc - syncRequestToFirestore. Syncs JoinRequest document to Firestore with merge: true for cross-device visibility."
+  },
+  {
+    "filePath": "src/lib/connect-storage.ts",
+    "operationType": "Firestore",
+    "collectionOrTopicName": "connect_calls",
+    "context": "getDocs - pullCallsFromFirestore, subscribeCallsRealtime. Queries connect_calls collection ordered by createdAt desc with limit(100) for calls feed sync."
+  }
+]

@@ -239,43 +239,6 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
   return computedHash === hash;
 }
 
-export async function checkRemoteEntryExists(entryNumber: string): Promise<boolean> {
-  try {
-    const userRef = doc(db, 'users', entryNumber);
-    const snap = await Promise.race([
-      getDoc(userRef),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
-    ]);
-    return Boolean(snap && snap.exists());
-  } catch {
-    return false;
-  }
-}
-
-export async function getRemoteAccount(entryNumber: string): Promise<StoredAccount | null> {
-  try {
-    const userRef = doc(db, 'users', entryNumber);
-    const snap = await Promise.race([
-      getDoc(userRef),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
-    ]);
-    if (!snap || !snap.exists()) return null;
-    const data = snap.data() as Partial<User> & { passwordHash?: string; lastLogin?: string; joinedAt?: string; createdAt?: string };
-    // Return profile data including password hash for cloud verification
-    return {
-      entryNumber,
-      name: data.name || '',
-      avatarUrl: data.avatarUrl,
-      password: '', // Never stored in Firestore
-      passwordHash: data.passwordHash, // For cloud verification
-      joinedAt: data.createdAt || data.joinedAt || new Date().toISOString(),
-      lastLogin: data.updatedAt || data.lastLogin || new Date().toISOString(),
-    } as StoredAccount;
-  } catch {
-    return null;
-  }
-}
-
 export class EntryAlreadyRegisteredError extends Error {
   constructor(entryNumber: string) {
     super(
@@ -304,10 +267,67 @@ export class PasswordMismatchError extends Error {
 }
 
 /**
+ * Single cloud check with 3s timeout using Promise.race + AbortController
+ * Returns the remote user data if exists, null otherwise
+ */
+async function getRemoteUserData(entryNumber: string): Promise<{
+  name: string;
+  passwordHash?: string;
+  avatarUrl?: string;
+  coverUrl?: string;
+  bio?: string;
+  joinedAt?: string;
+  lastLogin?: string;
+} | null> {
+  const normalizedEntry = entryNumber.trim().toUpperCase();
+  if (!normalizedEntry || normalizedEntry.length !== 11) {
+    return null;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 3000);
+
+  try {
+    const userRef = doc(db, 'users', normalizedEntry);
+    const snap = await Promise.race([
+      getDoc(userRef),
+      new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => {
+          reject(new Error('timeout'));
+        });
+      }),
+    ]);
+
+    clearTimeout(timeoutId);
+
+    if (snap && snap.exists()) {
+      const data = snap.data() as Partial<User> & {
+        passwordHash?: string;
+        lastLogin?: string;
+        joinedAt?: string;
+        createdAt?: string;
+        updatedAt?: string;
+      };
+      return {
+        name: data.name || '',
+        passwordHash: data.passwordHash,
+        avatarUrl: data.avatarUrl,
+        joinedAt: data.createdAt || data.joinedAt || new Date().toISOString(),
+        lastLogin: data.updatedAt || data.lastLogin || new Date().toISOString(),
+      };
+    }
+    return null;
+  } catch {
+    // If Firestore check fails (offline, permission, timeout), return null
+    // The calling function will handle this appropriately
+    return null;
+  }
+}
+
+/**
  * First-time registration: creates a new local account + active session.
- * Rejects if the exact 11-character entry number was already registered.
- * Never sends the password to Firestore or any remote server.
- * Enforces consistent name across devices via Firestore check.
+ * Single authoritative cloud check - if doc exists in Firestore, throws EntryAlreadyRegisteredError
+ * Creates local session immediately (doesn't wait for Firestore write)
  */
 export async function createSession(
   name: string,
@@ -322,18 +342,20 @@ export async function createSession(
     throw new Error(pwCheck.error);
   }
 
+  // Check local storage first (fast path)
   const accounts = getStoredAccounts();
   if (accounts[normalizedEntry]) {
     throw new EntryAlreadyRegisteredError(normalizedEntry);
   }
 
-  // Check if entry exists remotely and enforce name consistency
-  const remoteAccount = await getRemoteAccount(normalizedEntry);
-  if (remoteAccount) {
-    // Entry exists on another device - this is a returning user, not first-time
+  // SINGLE authoritative cloud check - 3 second timeout
+  const remoteData = await getRemoteUserData(normalizedEntry);
+
+  if (remoteData) {
+    // Entry exists in Firestore - this is a returning user, not first-time
     // Enforce name match
-    if (remoteAccount.name && remoteAccount.name.toLowerCase() !== normalizedName.toLowerCase()) {
-      throw new EntryNameMismatchError(normalizedEntry, remoteAccount.name);
+    if (remoteData.name && remoteData.name.toLowerCase() !== normalizedName.toLowerCase()) {
+      throw new EntryNameMismatchError(normalizedEntry, remoteData.name);
     }
     // Even if name matches, this should be a returning login, not first-time registration
     throw new EntryAlreadyRegisteredError(normalizedEntry);
@@ -371,6 +393,7 @@ export async function createSession(
   }
 
   // Sync profile metadata AND password hash to Firestore (never plain password).
+  // Fire-and-forget - don't block UI on this.
   const user: User & { passwordHash?: string } = {
     entryNumber: session.entryNumber,
     name: session.name,
@@ -382,10 +405,9 @@ export async function createSession(
 
   try {
     const userDoc = doc(db, 'users', normalizedEntry);
-    await Promise.race([
-      setDoc(userDoc, user, { merge: true }),
-      new Promise<void>((resolve) => setTimeout(resolve, 5000)),
-    ]);
+    void setDoc(userDoc, user, { merge: true }).catch((err) => {
+      console.warn('Firestore user upsert failed (will retry on next login):', err);
+    });
   } catch (err) {
     console.warn('Firestore user upsert skipped/failed (using local session):', err);
   }
@@ -417,7 +439,7 @@ export async function validatePassword(
  * Returning user login: validates password against localStorage account
  * and restores the active session.
  * If no local account, checks Firestore for password hash (cross-device login).
- * Also enforces name consistency with remote profile if exists.
+ * Uses single 3s cloud check.
  */
 export async function loginReturningUser(
   entryNumber: string,
@@ -430,45 +452,58 @@ export async function loginReturningUser(
 
   // If no local account, check Firestore for cloud verification
   if (!account) {
-    const remoteAccount = await getRemoteAccount(normalizedEntry);
-    if (!remoteAccount || !remoteAccount.passwordHash) {
+    const remoteData = await getRemoteUserData(normalizedEntry);
+
+    if (!remoteData || !remoteData.passwordHash) {
       throw new Error('No account found for this Entry Number. Please register as a new user.');
     }
+
     // Verify password against cloud hash
-    const isValid = await verifyPassword(password, remoteAccount.passwordHash);
+    const isValid = await verifyPassword(password, remoteData.passwordHash);
     if (!isValid) {
       throw new Error('Incorrect password');
     }
+
     // Create local account from cloud data
     account = {
-      name: remoteAccount.name,
+      name: remoteData.name || '',
       entryNumber: normalizedEntry,
       password, // Store locally for future fast login
-      passwordHash: remoteAccount.passwordHash,
-      avatarUrl: remoteAccount.avatarUrl,
-      joinedAt: remoteAccount.joinedAt,
+      passwordHash: remoteData.passwordHash,
+      avatarUrl: remoteData.avatarUrl,
+      coverUrl: remoteData.coverUrl,
+      bio: remoteData.bio,
+      joinedAt: remoteData.joinedAt || new Date().toISOString(),
       lastLogin: new Date().toISOString(),
     };
     isCloudLogin = true;
   } else {
     // Local account exists - verify password locally
     if (account.password !== password) {
-      throw new Error('Incorrect password');
+      // Fallback: verify against cloud hash if available
+      if (account.passwordHash) {
+        const isValid = await verifyPassword(password, account.passwordHash);
+        if (!isValid) {
+          throw new Error('Incorrect password');
+        }
+      } else {
+        throw new Error('Incorrect password');
+      }
     }
   }
 
-  // Check remote profile for name consistency (if not cloud login)
-  if (!isCloudLogin) {
-    const remoteAccount = await getRemoteAccount(normalizedEntry);
-    if (remoteAccount && remoteAccount.name && remoteAccount.name.toLowerCase() !== account.name.toLowerCase()) {
+  // If local login (not from cloud), check remote profile for name consistency
+  if (!isCloudLogin && account) {
+    const remoteData = await getRemoteUserData(normalizedEntry);
+    if (remoteData && remoteData.name && remoteData.name.toLowerCase() !== account.name.toLowerCase()) {
       // Update local name to match cloud
-      account = { ...account, name: remoteAccount.name };
+      account = { ...account, name: remoteData.name };
     }
   }
 
   const now = new Date().toISOString();
   const updatedAccount: StoredAccount = {
-    ...account,
+    ...account!,
     lastLogin: now,
   };
   accounts[normalizedEntry] = updatedAccount;
@@ -632,10 +667,20 @@ export async function fetchRemoteProfile(entryNumber: string): Promise<PublicPro
   const local = getPublicProfile(normalized);
   if (local) return local;
   try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 2500);
+
     const snap = await Promise.race([
       getDoc(doc(db, 'users', normalized)),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+      new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => {
+          reject(new Error('timeout'));
+        });
+      }),
     ]);
+
+    clearTimeout(timeoutId);
+
     if (!snap || !snap.exists()) return null;
     const data = snap.data() as Partial<User> & Partial<PublicProfile> & { coverUrl?: string };
     const profile: PublicProfile = {

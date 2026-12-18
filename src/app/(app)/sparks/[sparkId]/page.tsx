@@ -169,7 +169,7 @@ export default function SparkDetailPage() {
       return;
     }
     try {
-      const updated = updateSpark(spark.id, { title, body, category: editCategory }, session.entryNumber);
+      const updated = await updateSpark(spark.id, { title, body, category: editCategory }, session.entryNumber);
       if (updated) {
         setShowEditModal(false);
         setSpark(updated);

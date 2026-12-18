@@ -815,7 +815,7 @@ export function SparkCard({
                     return;
                   }
                   try {
-                    const updated = updateSpark(spark.id, { title, body, category: editCategory }, currentEntryNumber);
+                    const updated = await updateSpark(spark.id, { title, body, category: editCategory }, currentEntryNumber);
                     if (updated) {
                       setShowEditModal(false);
                       // The spark:posts-updated event will refresh the UI

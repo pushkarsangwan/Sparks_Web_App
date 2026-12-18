@@ -1,0 +1,523 @@
+{
+  "version": "1.0",
+  "generatedAt": "2026-12-18",
+  "project": "Sparks Web App",
+  "collections": [
+    {
+      "name": "users",
+      "documentId": "entryNumber",
+      "description": "User profiles - document ID is the 11-character entry number",
+      "fields": {
+        "entryNumber": { "type": "string", "required": true, "description": "11-char institutional entry number (YYYY + dept + program + roll)" },
+        "name": { "type": "string", "required": true, "maxLength": 40, "description": "Display name" },
+        "avatarUrl": { "type": "string", "required": false, "description": "Profile image URL" },
+        "coverUrl": { "type": "string", "required": false, "description": "Cover/banner image URL" },
+        "bio": { "type": "string", "required": false, "maxLength": 200, "description": "User bio" },
+        "passwordHash": { "type": "string", "required": false, "description": "SHA-256 hash for cross-device login verification" },
+        "stats": {
+          "type": "object",
+          "required": true,
+          "properties": {
+            "postsCount": { "type": "number", "default": 0 },
+            "followersCount": { "type": "number", "default": 0 },
+            "followingCount": { "type": "number", "default": 0 }
+          }
+        },
+        "createdAt": { "type": "timestamp", "required": true, "description": "ISO string - account creation" },
+        "updatedAt": { "type": "timestamp", "required": true, "description": "ISO string - last profile update" }
+      },
+      "indexes": [
+        { "name": "none", "fields": [], "description": "Document ID = entryNumber provides direct lookup; no additional indexes needed" }
+      ],
+      "securityRules": {
+        "read": "allow read: if request.auth != null && request.auth.token.entry_number == resource.id; // Users can read their own profile. Public profiles readable via separate function.",
+        "write": "allow create, update: if request.auth != null && request.auth.token.entry_number == resource.id && request.resource.data.passwordHash is string && request.resource.data.passwordHash.size() <= 64; // Users can only write their own profile, passwordHash never exposed to client writes directly",
+        "notes": [
+          "Password hash stored only for cross-device login verification",
+          "Plain passwords NEVER stored in Firestore",
+          "Profile updates via merge: true to avoid overwriting stats",
+          "Public profile fields (name, avatarUrl, coverUrl, bio, createdAt) readable by all authenticated users via callable function"
+        ]
+      },
+      "realtimeListeners": {
+        "pattern": "onSnapshot(doc(db, 'users', entryNumber))",
+        "useCase": "Profile sync across devices - listener on own user document",
+        "debounceMs": 500,
+        "fallback": "localStorage profile cache (sparks_profile_cache_v1)"
+      },
+      "offlineQueueStrategy": {
+        "operations": ["profile updates", "avatar/cover uploads"],
+        "queueKey": "sparks_offline_queue_v1 (shared)",
+        "retryLogic": "Exponential backoff on reconnect; merge conflicts resolved by updatedAt timestamp (latest wins)",
+        "conflictResolution": "Server timestamp authoritative; local pending flag cleared on successful sync"
+      },
+      "migrationPath": {
+        "from": "localStorage keys: sparks_accounts_v1, sparks_profile_cache_v1, sparks_session_v1",
+        "strategy": "On first login after migration: 1) Check if users/{entryNumber} exists in Firestore. 2) If not, create from localStorage account data (name, avatarUrl, bio, passwordHash, joinedAt). 3) If exists, merge: local name/avatar/bio win if updatedAt newer, else remote wins. 4) Password hash synced from localStorage to Firestore. 5) localStorage accounts retained for offline-first login.",
+        "legacyKeys": ["sparks_accounts_v1", "sparks_profile_cache_v1", "sparks_session_v1", "sparks_last_entry_v1"]
+      }
+    },
+    {
+      "name": "sparks",
+      "documentId": "auto-generated (spark-{timestamp}-{random})",
+      "description": "Posts/Sparks - global feed visible to all users",
+      "fields": {
+        "id": { "type": "string", "required": true, "description": "Auto-generated unique ID" },
+        "authorEntryNumber": { "type": "string", "required": true, "description": "Entry number of author" },
+        "authorName": { "type": "string", "required": true, "description": "Denormalized author name for display" },
+        "authorAvatarUrl": { "type": "string", "required": false, "description": "Denormalized author avatar" },
+        "title": { "type": "string", "required": true, "maxLength": 120 },
+        "body": { "type": "string", "required": true, "maxLength": 5000 },
+        "category": { "type": "string", "required": true, "description": "Category slug (e.g., general, academic, events)" },
+        "mediaUrls": { "type": "array<string>", "required": false, "description": "Array of media URLs" },
+        "mediaTypes": { "type": "array<string>", "required": false, "description": "Parallel array: 'image' | 'video'" },
+        "tags": { "type": "array<string>", "required": false, "default": [] },
+        "isAnonymous": { "type": "boolean", "required": false, "default": false },
+        "likes": { "type": "array<string>", "required": false, "default": [], "description": "Array of entryNumbers who liked" },
+        "commentsCount": { "type": "number", "required": true, "default": 0 },
+        "sharesCount": { "type": "number", "required": true, "default": 0 },
+        "savesCount": { "type": "number", "required": true, "default": 0 },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      },
+      "indexes": [
+        { "name": "by_author_created", "fields": ["authorEntryNumber", "createdAt"], "direction": "DESC", "description": "User's own sparks feed" },
+        { "name": "by_created_desc", "fields": ["createdAt"], "direction": "DESC", "description": "Global feed pagination" },
+        { "name": "by_category_created", "fields": ["category", "createdAt"], "direction": "DESC", "description": "Category-filtered feeds" }
+      ],
+      "securityRules": {
+        "read": "allow read: if request.auth != null; // All authenticated users can read all sparks",
+        "write": "allow create: if request.auth != null && request.auth.token.entry_number == request.resource.data.authorEntryNumber && request.resource.data.likes == [] && request.resource.data.commentsCount == 0 && request.resource.data.sharesCount == 0 && request.resource.data.savesCount == 0; allow update: if request.auth != null && request.auth.token.entry_number == resource.data.authorEntryNumber && request.resource.data.diff().affectedKeys().hasOnly(['title', 'body', 'category', 'updatedAt']); allow delete: if request.auth != null && request.auth.token.entry_number == resource.data.authorEntryNumber;",
+        "notes": [
+          "Only author can create/update/delete their sparks",
+          "Likes/comments/shares/saves counts updated via separate 'likes' and 'comments' collections",
+          "Denormalized authorName/authorAvatarUrl updated via propagateUserProfileChange on profile change"
+        ]
+      },
+      "realtimeListeners": {
+        "pattern": "onSnapshot(query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(100)))",
+        "useCase": "Global Sparks feed - 100 most recent posts",
+        "debounceMs": 500,
+        "fallback": "localStorage sparks_posts_v1_global"
+      },
+      "offlineQueueStrategy": {
+        "operations": ["create spark", "edit spark", "delete spark", "like/unlike", "save/unsave"],
+        "queueKey": "sparks_offline_queue_v1 (shared, per-user)",
+        "retryLogic": "Queue mutations locally; on reconnect, replay in order. Likes use optimistic UI with pending flag. Conflicts: updatedAt timestamp wins.",
+        "conflictResolution": "Last-write-wins by updatedAt; likes array merged via set union"
+      },
+      "migrationPath": {
+        "from": "localStorage key: sparks_posts_v1_global",
+        "strategy": "1) pullSparksFromFirestore() fetches 100 most recent from Firestore. 2) Merge with local: remote wins for same ID if remote.updatedAt >= local.updatedAt. 3) Save merged to localStorage. 4) Local-only sparks (not in Firestore) sync via syncSparkToFirestore() on next online. 5) Seed data (SEED_SPARKS) only used if both local and remote empty."
+      }
+    },
+    {
+      "name": "comments",
+      "documentId": "auto-generated (comment-{timestamp}-{random})",
+      "description": "Comments on sparks - global, visible to all",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "sparkId": { "type": "string", "required": true },
+        "authorEntryNumber": { "type": "string", "required": true },
+        "authorName": { "type": "string", "required": true },
+        "authorAvatarUrl": { "type": "string", "required": false },
+        "content": { "type": "string", "required": true, "maxLength": 1000 },
+        "likes": { "type": "array<string>", "required": false, "default": [], "description": "Array of entryNumbers who liked" },
+        "createdAt": { "type": "timestamp", "required": true }
+      },
+      "indexes": [
+        { "name": "by_spark_created", "fields": ["sparkId", "createdAt"], "direction": "ASC", "description": "Thread view - oldest first" }
+      ],
+      "securityRules": {
+        "read": "allow read: if request.auth != null; // All authenticated users can read comments",
+        "write": "allow create: if request.auth != null && request.auth.token.entry_number == request.resource.data.authorEntryNumber && request.resource.data.likes == []; allow update: if request.auth != null && request.auth.token.entry_number == resource.data.authorEntryNumber && request.resource.data.diff().affectedKeys().hasOnly(['content']); allow delete: if request.auth != null && request.auth.token.entry_number == resource.data.authorEntryNumber;",
+        "notes": [
+          "Only author can create/update/delete their comments",
+          "Denormalized authorName/authorAvatarUrl updated via propagateUserProfileChange"
+        ]
+      },
+      "realtimeListeners": {
+        "pattern": "onSnapshot(query(collection(db, 'comments'), where('sparkId', '==', sparkId), orderBy('createdAt', 'asc')))",
+        "useCase": "Comments section for a specific spark",
+        "debounceMs": 500,
+        "fallback": "localStorage sparks_comments_v1_global (keyed by sparkId)"
+      },
+      "offlineQueueStrategy": {
+        "operations": ["create comment", "edit comment", "delete comment", "like/unlike comment"],
+        "queueKey": "sparks_offline_queue_v1 (shared)",
+        "retryLogic": "Queue locally; replay on reconnect. CommentsCount on spark updated via transaction or cloud function.",
+        "conflictResolution": "Last-write-wins by createdAt (immutable after create); likes array merged"
+      },
+      "migrationPath": {
+        "from": "localStorage key: sparks_comments_v1_global (object keyed by sparkId)",
+        "strategy": "1) Comments pulled implicitly when loading spark (no separate pull function yet - TODO). 2) Merge local comments with remote by comment ID. 3) New comments sync via addComment -> syncCommentToFirestore (needs implementation). 4) Legacy per-user comments migrated to global map in storage.ts migrateLegacyNotifications equivalent."
+      }
+    },
+    {
+      "name": "likes",
+      "documentId": "auto-generated (like-{timestamp}-{random}) or composite (sparkId_userEntryNumber)",
+      "description": "Spark likes - separate collection for scalability and uniqueness enforcement",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "sparkId": { "type": "string", "required": true },
+        "userEntryNumber": { "type": "string", "required": true },
+        "createdAt": { "type": "timestamp", "required": true }
+      },
+      "indexes": [
+        { "name": "by_spark", "fields": ["sparkId"], "description": "Count likes for a spark" },
+        { "name": "by_user", "fields": ["userEntryNumber"], "description": "User's liked sparks" },
+        { "name": "unique_spark_user", "fields": ["sparkId", "userEntryNumber"], "unique": true, "description": "Enforce one like per user per spark" }
+      ],
+      "securityRules": {
+        "read": "allow read: if request.auth != null; // Anyone can read likes",
+        "write": "allow create: if request.auth != null && request.auth.token.entry_number == request.resource.data.userEntryNumber; allow delete: if request.auth != null && request.auth.token.entry_number == resource.data.userEntryNumber;",
+        "notes": [
+          "Unique index prevents duplicate likes",
+          "Like count denormalized on spark document for fast reads",
+          "Toggle like: check existence -> create or delete"
+        ]
+      },
+      "realtimeListeners": {
+        "pattern": "Not typically real-time; likes count read from spark document",
+        "useCase": "Like button state - check if current user's like exists via query",
+        "fallback": "localStorage spark.likes array (denormalized)"
+      },
+      "offlineQueueStrategy": {
+        "operations": ["like", "unlike"],
+        "queueKey": "sparks_offline_queue_v1",
+        "retryLogic": "Optimistic UI: add/remove from local spark.likes array immediately. Queue create/delete like doc. On sync, verify unique constraint.",
+        "conflictResolution": "Unique index prevents duplicates; if conflict, read current state and reconcile"
+      },
+      "migrationPath": {
+        "from": "localStorage: spark.likes array (denormalized on each spark document)",
+        "strategy": "1) On first sync, for each spark in localStorage, create like documents for each entryNumber in spark.likes. 2) Use batch write for efficiency. 3) After migration, reads use likes collection; local spark.likes kept for offline fallback."
+      }
+    },
+    {
+      "name": "chats",
+      "documentId": "deterministic: {entryA}_{entryB} (sorted)",
+      "description": "1:1 conversations - document ID is sorted pair of entry numbers",
+      "fields": {
+        "id": { "type": "string", "required": true, "description": "Sorted pair: 'ENTRYA_ENTRYB'" },
+        "participants": { "type": "array<string>", "required": true, "size": 2, "description": "Two entry numbers" },
+        "participantNames": { "type": "map<string, string>", "required": true, "description": "entryNumber -> display name" },
+        "participantAvatars": { "type": "map<string, string>", "required": false, "description": "entryNumber -> avatar URL" },
+        "lastMessage": {
+          "type": "object",
+          "required": true,
+          "properties": {
+            "content": { "type": "string" },
+            "senderEntryNumber": { "type": "string" },
+            "timestamp": { "type": "timestamp" },
+            "readBy": { "type": "array<string>" }
+          }
+        },
+        "unreadCount": { "type": "map<string, number>", "required": true, "description": "entryNumber -> count" },
+        "referencedSpark": { "type": "object", "required": false, "description": "Optional SparkPreview that initiated chat" },
+        "updatedAt": { "type": "timestamp", "required": true }
+      },
+      "indexes": [
+        { "name": "by_participant", "fields": ["participants"], "arrayContains": true, "description": "User's chat list" }
+      ],
+      "securityRules": {
+        "read": "allow read: if request.auth != null && request.auth.token.entry_number in resource.data.participants; // Only participants can read",
+        "write": "allow create: if request.auth != null && request.auth.token.entry_number in request.resource.data.participants && request.resource.data.participants.size() == 2; allow update: if request.auth != null && request.auth.token.entry_number in resource.data.participants && request.resource.data.diff().affectedKeys().hasOnly(['lastMessage', 'unreadCount', 'referencedSpark', 'participantNames', 'participantAvatars', 'updatedAt']);",
+        "notes": [
+          "Participants array fixed at creation (2 users)",
+          "participantNames/avatars denormalized, updated via propagateUserProfileChange",
+          "unreadCount per participant for badge display"
+        ]
+      },
+      "realtimeListeners": {
+        "pattern": "onSnapshot(query(collection(db, 'chats'), where('participants', 'array-contains', entryNumber)))",
+        "useCase": "Chat list sidebar - all user's conversations",
+        "debounceMs": 500,
+        "fallback": "localStorage sparks_chats_v1_{entryNumber}"
+      },
+      "offlineQueueStrategy": {
+        "operations": ["create chat", "update lastMessage", "update unreadCount", "update participantNames/avatars"],
+        "queueKey": "sparks_offline_queue_v1",
+        "retryLogic": "Chat creation queued; messages queued separately. On reconnect, syncChatsListToFirestore pushes full list with merge: true.",
+        "conflictResolution": "Merge by updatedAt timestamp; unreadCount merged by taking max per participant"
+      },
+      "migrationPath": {
+        "from": "localStorage key: sparks_chats_v1_{entryNumber}",
+        "strategy": "1) pullChatsFromFirestore(entryNumber) queries chats where participants array-contains entryNumber. 2) For each remote chat, pullMessagesFromFirestore(chatId). 3) Merge local and remote chat lists via mergeChatLists (remote wins if updatedAt newer). 4) Merge messages via mergeMessageLists. 5) Save merged to localStorage. 6) Local-only chats sync via syncChatToFirestore on next online."
+      }
+    },
+    {
+      "name": "messages",
+      "documentId": "auto-generated (msg-{timestamp}-{random})",
+      "description": "Chat messages - subcollection-like but top-level for query flexibility",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "chatId": { "type": "string", "required": true },
+        "senderEntryNumber": { "type": "string", "required": true },
+        "senderName": { "type": "string", "required": true, "description": "Denormalized" },
+        "content": { "type": "string", "required": false, "maxLength": 2000 },
+        "mediaUrl": { "type": "string", "required": false },
+        "mediaType": { "type": "string", "required": false, "enum": ["image", "video"] },
+        "sharedSpark": { "type": "object", "required": false, "description": "SparkPreview if message shares a spark" },
+        "replyTo": { "type": "object", "required": false, "description": "MessageReplyPreview" },
+        "reactions": { "type": "map<string, array<string>>", "required": false, "default": {}, "description": "emoji -> entryNumbers" },
+        "pending": { "type": "boolean", "required": false, "default": false, "description": "Not yet synced to Firestore" },
+        "readBy": { "type": "array<string>", "required": true, "default": [], "description": "Entry numbers who have read" },
+        "createdAt": { "type": "timestamp", "required": true }
+      },
+      "indexes": [
+        { "name": "by_chat_created", "fields": ["chatId", "createdAt"], "direction": "ASC", "description": "Message thread - chronological" }
+      ],
+      "securityRules": {
+        "read": "allow read: if request.auth != null && request.auth.token.entry_number in get(/databases/$(database)/documents/chats/$(chatId)).data.participants; // Must be chat participant",
+        "write": "allow create: if request.auth != null && request.auth.token.entry_number == request.resource.data.senderEntryNumber && request.auth.token.entry_number in get(/databases/$(database)/documents/chats/$(request.resource.data.chatId)).data.participants && request.resource.data.pending == false && request.resource.data.readBy.hasOnly([request.auth.token.entry_number]); allow update: if request.auth != null && (request.auth.token.entry_number == resource.data.senderEntryNumber && request.resource.data.diff().affectedKeys().hasOnly(['reactions']) || request.auth.token.entry_number in resource.data.readBy && request.resource.data.diff().affectedKeys().hasOnly(['readBy']));",
+        "notes": [
+          "Only participants can read/write messages",
+          "Sender can add reactions; anyone in readBy can add themselves to readBy",
+          "pending flag stripped on server sync"
+        ]
+      },
+      "realtimeListeners": {
+        "pattern": "onSnapshot(query(collection(db, 'messages'), where('chatId', '==', chatId), orderBy('createdAt', 'asc')))",
+        "useCase": "Message thread view - real-time sync across devices",
+        "debounceMs": 500,
+        "fallback": "localStorage sparks_messages_v1_{entryNumber} (keyed by chatId)"
+      },
+      "offlineQueueStrategy": {
+        "operations": ["send message", "add reaction", "mark read"],
+        "queueKey": "sparks_offline_queue_v1 (per-user)",
+        "retryLogic": "Messages marked pending: true locally. queueOfflineMessage adds to queue. flushOfflineQueue on reconnect: update pending->false, syncChatToFirestore(chat, message), emit realtime event.",
+        "conflictResolution": "Merge by message ID; remote wins for same ID (reactions/readBy). Local pending messages preserved until synced."
+      },
+      "migrationPath": {
+        "from": "localStorage key: sparks_messages_v1_{entryNumber} (object keyed by chatId)",
+        "strategy": "1) pullMessagesFromFirestore(chatId) when opening chat. 2) mergeMessageLists(local, remote) - dedupe by ID, remote wins for same ID. 3) saveChatMessages. 4) Local pending messages (pending: true) re-synced via flushOfflineQueue. 5) Read receipts (readBy) merged via set union."
+      }
+    },
+    {
+      "name": "connect_calls",
+      "documentId": "auto-generated (call-{timestamp}-{random})",
+      "description": "Sparks Connect calls - time-limited collaboration posts",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "authorEntryNumber": { "type": "string", "required": true },
+        "authorName": { "type": "string", "required": true },
+        "authorAvatarUrl": { "type": "string", "required": false },
+        "category": { "type": "string", "required": true, "enum": ["trips", "meetups", "event-preparation", "party-invites", "temporary-recruitment", "study-notes"] },
+        "title": { "type": "string", "required": true, "maxLength": 80 },
+        "description": { "type": "string", "required": false },
+        "destination": { "type": "string", "required": false, "description": "Trips" },
+        "purpose": { "type": "string", "required": false, "description": "Meetups, Party, Event Prep" },
+        "eventName": { "type": "string", "required": false, "description": "Event Preparation" },
+        "helpNeeded": { "type": "string", "required": false, "description": "Event Preparation" },
+        "taskDescription": { "type": "string", "required": false, "description": "Temporary Recruitment" },
+        "skillsRequired": { "type": "string", "required": false, "description": "Temporary Recruitment" },
+        "compensation": { "type": "string", "required": false, "description": "Temporary Recruitment" },
+        "resourceRequired": { "type": "string", "required": false, "description": "Study Notes" },
+        "subjectCourse": { "type": "string", "required": false, "description": "Study Notes" },
+        "visibilityScope": { "type": "string", "required": false, "enum": ["my-year", "any-year", "any-degree"], "description": "Study Notes" },
+        "location": { "type": "object", "required": false, "description": "CallLocation with presetId, roomNumber, extraFields" },
+        "dateTime": { "type": "timestamp", "required": false },
+        "duration": { "type": "string", "required": false },
+        "capacity": { "type": "number", "required": true, "min": 1, "max": 100 },
+        "acceptedCount": { "type": "number", "required": true, "default": 0 },
+        "additionalDetails": { "type": "string", "required": false },
+        "expiresAt": { "type": "timestamp", "required": true },
+        "durationHours": { "type": "number", "required": true },
+        "halfwayNotified": { "type": "boolean", "required": true, "default": false },
+        "status": { "type": "string", "required": true, "enum": ["active", "full", "expired", "deleted"] },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      },
+      "indexes": [
+        { "name": "by_author_created", "fields": ["authorEntryNumber", "createdAt"], "direction": "DESC", "description": "User's created calls" },
+        { "name": "by_created_desc", "fields": ["createdAt"], "direction": "DESC", "description": "Calls feed" },
+        { "name": "by_status_created", "fields": ["status", "createdAt"], "direction": "DESC", "description": "Active calls feed" }
+      ],
+      "securityRules": {
+        "read": "allow read: if request.auth != null && (resource.data.status == 'active' || resource.data.status == 'full' || resource.data.authorEntryNumber == request.auth.token.entry_number); // Active/full calls public; deleted/expired only to author",
+        "write": "allow create: if request.auth != null && request.auth.token.entry_number == request.resource.data.authorEntryNumber && request.resource.data.acceptedCount == 0 && request.resource.data.halfwayNotified == false && request.resource.data.status == 'active'; allow update: if request.auth != null && request.auth.token.entry_number == resource.data.authorEntryNumber && request.resource.data.diff().affectedKeys().hasOnly(['title', 'description', 'additionalDetails', 'acceptedCount', 'status', 'halfwayNotified', 'updatedAt']); allow delete: if request.auth != null && request.auth.token.entry_number == resource.data.authorEntryNumber;",
+        "notes": [
+          "Only author can create/update/delete",
+          "acceptedCount incremented via join request acceptance",
+          "Status transitions: active -> full (capacity) -> expired (time) OR active -> expired (time) OR active -> deleted (author)"
+        ]
+      },
+      "realtimeListeners": {
+        "pattern": "onSnapshot(query(collection(db, 'connect_calls'), orderBy('createdAt', 'desc'), limit(100)))",
+        "useCase": "Connect page - calls feed",
+        "debounceMs": 500,
+        "fallback": "localStorage sparks_connect_calls_v1"
+      },
+      "offlineQueueStrategy": {
+        "operations": ["create call", "update call", "delete call", "accept/ignore request (updates acceptedCount)"],
+        "queueKey": "sparks_offline_queue_v1",
+        "retryLogic": "Calls synced via syncCallToFirestore. acceptedCount updates atomic via transaction or cloud function.",
+        "conflictResolution": "updatedAt timestamp wins; acceptedCount merged via server-side increment"
+      },
+      "migrationPath": {
+        "from": "localStorage key: sparks_connect_calls_v1",
+        "strategy": "1) pullCallsFromFirestore() fetches 100 most recent. 2) Merge local and remote by ID, remote wins if updatedAt newer. 3) saveAllCalls(merged). 4) Local-only calls sync via syncCallToFirestore. 5) Expired/deleted status computed client-side on load."
+      }
+    },
+    {
+      "name": "connect_requests",
+      "documentId": "auto-generated (req-{timestamp}-{random})",
+      "description": "Join requests for Connect calls",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "callId": { "type": "string", "required": true },
+        "requesterEntryNumber": { "type": "string", "required": true },
+        "requesterName": { "type": "string", "required": true },
+        "requesterAvatarUrl": { "type": "string", "required": false },
+        "status": { "type": "string", "required": true, "enum": ["pending", "accepted", "ignored", "cancelled"] },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      },
+      "indexes": [
+        { "name": "by_call", "fields": ["callId"], "description": "All requests for a call" },
+        { "name": "by_requester", "fields": ["requesterEntryNumber"], "description": "User's sent requests" },
+        { "name": "by_status", "fields": ["status"], "description": "Filter by status" }
+      ],
+      "securityRules": {
+        "read": "allow read: if request.auth != null && (request.auth.token.entry_number == resource.data.requesterEntryNumber || request.auth.token.entry_number == get(/databases/$(database)/documents/connect_calls/$(callId)).data.authorEntryNumber); // Requester or call author",
+        "write": "allow create: if request.auth != null && request.auth.token.entry_number == request.resource.data.requesterEntryNumber && request.resource.data.status == 'pending'; allow update: if request.auth != null && (request.auth.token.entry_number == resource.data.requesterEntryNumber && request.resource.data.diff().affectedKeys().hasOnly(['status', 'updatedAt']) && request.resource.data.status in ['cancelled'] || request.auth.token.entry_number == get(/databases/$(database)/documents/connect_calls/$(callId)).data.authorEntryNumber && request.resource.data.diff().affectedKeys().hasOnly(['status', 'updatedAt']) && request.resource.data.status in ['accepted', 'ignored']);",
+        "notes": [
+          "Requester can create and cancel",
+          "Call author can accept or ignore",
+          "Acceptance increments call.acceptedCount atomically"
+        ]
+      },
+      "realtimeListeners": {
+        "pattern": "onSnapshot(query(collection(db, 'connect_requests'), where('callId', '==', callId)))",
+        "useCase": "Call detail - pending requests list for author",
+        "debounceMs": 500,
+        "fallback": "localStorage sparks_connect_requests_v1"
+      },
+      "offlineQueueStrategy": {
+        "operations": ["create request", "cancel request", "accept request", "ignore request"],
+        "queueKey": "sparks_offline_queue_v1",
+        "retryLogic": "syncRequestToFirestore on each change. Acceptance triggers call update (acceptedCount) - both in batch.",
+        "conflictResolution": "Status transitions guarded: pending -> accepted/ignored/cancelled only. Duplicate create prevented by client check."
+      },
+      "migrationPath": {
+        "from": "localStorage key: sparks_connect_requests_v1",
+        "strategy": "1) Requests pulled implicitly with calls (no separate pull function). 2) Merge by request ID. 3) New requests sync via syncRequestToFirestore. 4) Orphaned requests (call deleted) marked cancelled."
+      }
+    },
+    {
+      "name": "notifications",
+      "documentId": "auto-generated (notif-{timestamp}-{random})",
+      "description": "User notifications - stored in global map keyed by recipient entry number",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "recipientEntryNumber": { "type": "string", "required": true },
+        "type": { "type": "string", "required": true, "enum": ["like", "comment", "follow", "message", "mention", "join-request", "request-accepted", "request-ignored", "call-expired"] },
+        "actorEntryNumber": { "type": "string", "required": true },
+        "actorName": { "type": "string", "required": true },
+        "actorAvatarUrl": { "type": "string", "required": false },
+        "sparkId": { "type": "string", "required": false },
+        "sparkTitle": { "type": "string", "required": false },
+        "callId": { "type": "string", "required": false },
+        "callTitle": { "type": "string", "required": false },
+        "chatId": { "type": "string", "required": false },
+        "commentId": { "type": "string", "required": false },
+        "requestId": { "type": "string", "required": false, "description": "For join-request: JoinRequest ID to act on" },
+        "read": { "type": "boolean", "required": true, "default": false },
+        "createdAt": { "type": "timestamp", "required": true }
+      },
+      "indexes": [
+        { "name": "by_recipient_created", "fields": ["recipientEntryNumber", "createdAt"], "direction": "DESC", "description": "User's notification feed" },
+        { "name": "by_recipient_read", "fields": ["recipientEntryNumber", "read"], "description": "Unread count / filter" }
+      ],
+      "securityRules": {
+        "read": "allow read: if request.auth != null && request.auth.token.entry_number == resource.data.recipientEntryNumber; // Only recipient",
+        "write": "allow create: if request.auth != null; // System/backend creates notifications (via callable functions). Client creates only for local echo. allow update: if request.auth != null && request.auth.token.entry_number == resource.data.recipientEntryNumber && request.resource.data.diff().affectedKeys().hasOnly(['read']); allow delete: if request.auth != null && request.auth.token.entry_number == resource.data.recipientEntryNumber;",
+        "notes": [
+          "Notifications created by backend/callable functions for cross-user actions",
+          "Client only marks read or deletes own",
+          "Deduplication: avoid duplicate unread for same action (type + actor + sparkId/callId/chatId)"
+        ]
+      },
+      "realtimeListeners": {
+        "pattern": "onSnapshot(query(collection(db, 'notifications'), where('recipientEntryNumber', '==', entryNumber), orderBy('createdAt', 'desc'), limit(100)))",
+        "useCase": "Notifications bell - real-time updates",
+        "debounceMs": 500,
+        "fallback": "localStorage sparks_notifications_v2_global (map keyed by recipientEntryNumber)"
+      },
+      "offlineQueueStrategy": {
+        "operations": ["mark read", "mark all read", "delete notification"],
+        "queueKey": "sparks_offline_queue_v1",
+        "retryLogic": "Read/unread changes queued. Mark-all-read batched. New notifications received via real-time listener (not queued).",
+        "conflictResolution": "Read status: once read, stays read. Delete: idempotent."
+      },
+      "migrationPath": {
+        "from": "localStorage keys: sparks_notifications_v2_global (global map) + legacy sparks_notifications_v1_{entryNumber}",
+        "strategy": "1) migrateLegacyNotifications() moves per-user legacy to global map. 2) pullNotificationsFromFirestore() (needs implementation) fetches last 100 for user. 3) Merge by notification ID. 4) Local unread state preserved if not in remote. 5) Global map synced to Firestore via syncNotificationToFirestore (needs implementation)."
+      }
+    },
+    {
+      "name": "readStates",
+      "documentId": "composite: {userId}_{chatId}",
+      "description": "Read receipts - Option A: separate collection for granular tracking (recommended over readBy array)",
+      "fields": {
+        "userId": { "type": "string", "required": true },
+        "chatId": { "type": "string", "required": true },
+        "lastReadMessageId": { "type": "string", "required": false },
+        "lastReadAt": { "type": "timestamp", "required": true },
+        "unreadCount": { "type": "number", "required": true, "default": 0 }
+      },
+      "indexes": [
+        { "name": "by_user_chat", "fields": ["userId", "chatId"], "unique": true },
+        { "name": "by_user", "fields": ["userId"] }
+      ],
+      "securityRules": {
+        "read": "allow read: if request.auth != null && request.auth.token.entry_number == resource.data.userId;",
+        "write": "allow create, update: if request.auth != null && request.auth.token.entry_number == request.resource.data.userId;",
+        "notes": [
+          "Alternative to readBy array on messages - scales better for large groups",
+          "Current implementation uses readBy array on messages (Option B)",
+          "If migrated: lastReadMessageId enables 'read up to here' semantics"
+        ]
+      },
+      "realtimeListeners": {
+        "pattern": "Not typically real-time; read when opening chat",
+        "useCase": "Unread badge counts, 'read up to' indicator",
+        "fallback": "readBy array in messages + unreadCount in chats (current)"
+      },
+      "offlineQueueStrategy": {
+        "operations": ["mark read", "update lastReadMessageId"],
+        "queueKey": "sparks_offline_queue_v1",
+        "retryLogic": "Local readBy array updated immediately. On sync, write readStates doc.",
+        "conflictResolution": "Max of local/remote lastReadAt; unreadCount recalculated from messages"
+      },
+      "migrationPath": {
+        "from": "Current: readBy array on each message + unreadCount in chat document",
+        "strategy": "1) On first chat open after migration, compute lastReadMessageId from readBy array (last message where user in readBy). 2) Create readStates/{userId}_{chatId} doc. 3) Future reads update readStates instead of readBy array. 4) Keep readBy for backward compatibility during transition. 5) unreadCount in chat derived from readStates."
+      }
+    }
+  ],
+  "globalPatterns": {
+    "namingConvention": "snake_case for collection names, camelCase for fields",
+    "timestampFormat": "ISO 8601 strings (e.g., '2026-12-18T10:30:00.000Z')",
+    "idGeneration": "Client-side: {prefix}-{Date.now()}-{Math.random().toString(36).slice(2,6)}",
+    "denormalizationStrategy": "Author names/avatars denormalized on content docs; updated via propagateUserProfileChange on profile change",
+    "mergeStrategy": "All Firestore writes use { merge: true } to preserve fields not in update",
+    "offlineQueue": {
+      "key": "sparks_offline_queue_v1_{entryNumber}",
+      "structure": "Array of operations: { type, collection, docId, data, timestamp }",
+      "processing": "flushOfflineQueue() on navigator.onLine change; exponential backoff on failure"
+    },
+    "realtimeDebounce": "500ms for all onSnapshot listeners",
+    "queryLimits": "100 documents for feed/list queries",
+    "securityModel": "Authentication via custom token with entry_number claim; rules enforce ownership per document"
+  },
+  "migrationNotes": {
+    "phase1": "Deploy Firestore schema with security rules. Enable Firestore in Firebase Console.",
+    "phase2": "Implement pull/sync functions for each collection (most exist in storage.ts, connect-storage.ts).",
+    "phase3": "Add likes collection and migrate denormalized spark.likes arrays.",
+    "phase4": "Add notifications collection and migrate global map.",
+    "phase5": "Optional: migrate readBy arrays to readStates collection for scalability.",
+    "phase6": "Remove localStorage dependencies gradually; keep as offline fallback.",
+    "backwardCompatibility": "localStorage remains source of truth until user successfully syncs. All reads try Firestore first, fall back to localStorage."
+  }
+}

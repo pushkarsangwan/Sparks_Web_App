@@ -8,12 +8,9 @@ import {
   enforceOneToOneChat,
   openOrCreateDirectChat,
   appendChatMessage,
-  syncChatToFirestore,
   sanitizeMessageContent,
   loadChats,
   loadMessages,
-  saveChatsList,
-  saveChatMessages,
 } from "./storage";
 import { formatExpiryDate, isExpired, getTimeUntilExpiry } from "./connect";
 import { doc, setDoc, collection, getDocs, query, orderBy, limit, where, onSnapshot } from "firebase/firestore";

@@ -1,0 +1,410 @@
+[
+  {
+    "file": "src/app/(app)/connect/page.tsx",
+    "key": "sparks_connect_requests_v1",
+    "operation": "get",
+    "context": "Connect page - fetching connection requests"
+  },
+  {
+    "file": "src/app/(app)/connect/page.tsx",
+    "key": "sparks_connect_calls_v1",
+    "operation": "get",
+    "context": "Connect page - fetching connection calls"
+  },
+  {
+    "file": "src/app/layout.tsx",
+    "key": "sparks_theme",
+    "operation": "get",
+    "context": "Layout - inline script for theme initialization (dark/light)"
+  },
+  {
+    "file": "src/components/Sparks/CommentsSection.tsx",
+    "key": "sparks_session",
+    "operation": "get",
+    "context": "Comments section - getting session for user identity"
+  },
+  {
+    "file": "src/components/UI/ScreenMagnifier.tsx",
+    "key": "sparks_app_settings",
+    "operation": "get",
+    "context": "Screen magnifier - reading app settings"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "ACCOUNTS_KEY (sparks_accounts_v1)",
+    "operation": "get",
+    "context": "Auth - loading stored accounts"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "ACCOUNTS_KEY (sparks_accounts_v1)",
+    "operation": "set",
+    "context": "Auth - saving accounts after registration/login"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "LAST_ENTRY_KEY (sparks_last_entry_v1)",
+    "operation": "get",
+    "context": "Auth - getting last login entry"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "LAST_ENTRY_KEY (sparks_last_entry_v1)",
+    "operation": "set",
+    "context": "Auth - saving last login entry (line 357)"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "SESSION_KEY (sparks_session_v1)",
+    "operation": "set",
+    "context": "Auth - saving session after login (line 366)"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "LAST_ENTRY_KEY (sparks_last_entry_v1)",
+    "operation": "set",
+    "context": "Auth - saving last entry during session restore (line 476)"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "SESSION_KEY (sparks_session_v1)",
+    "operation": "set",
+    "context": "Auth - saving session during restore (line 488)"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "SESSION_KEY (sparks_session_v1)",
+    "operation": "get",
+    "context": "Auth - getting current session"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "SESSION_KEY (sparks_session_v1)",
+    "operation": "set",
+    "context": "Auth - updating session"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "PROFILE_CACHE_KEY (sparks_profile_cache_v1)",
+    "operation": "get",
+    "context": "Auth - loading profile cache"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "PROFILE_CACHE_KEY (sparks_profile_cache_v1)",
+    "operation": "set",
+    "context": "Auth - saving profile cache"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "SESSION_KEY (sparks_session_v1)",
+    "operation": "remove",
+    "context": "Auth - clearing session on logout (line 739)"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "SESSION_KEY (sparks_session_v1)",
+    "operation": "remove",
+    "context": "Auth - clearing session on logout (line 753)"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "ACCOUNTS_KEY (sparks_accounts_v1)",
+    "operation": "remove",
+    "context": "Auth - clearing accounts on logout (line 754)"
+  },
+  {
+    "file": "src/lib/auth.ts",
+    "key": "LAST_ENTRY_KEY (sparks_last_entry_v1)",
+    "operation": "remove",
+    "context": "Auth - clearing last entry on logout (line 755)"
+  },
+  {
+    "file": "src/lib/connect-storage.ts",
+    "key": "sparks_session",
+    "operation": "get",
+    "context": "Connect storage - getting session"
+  },
+  {
+    "file": "src/lib/connect-storage.ts",
+    "key": "sparks_session",
+    "operation": "get",
+    "context": "Connect storage - getting session (duplicate)"
+  },
+  {
+    "file": "src/lib/connect-storage.ts",
+    "key": "CALLS_KEY (sparks_connect_calls_v1)",
+    "operation": "get",
+    "context": "Connect storage - loading calls"
+  },
+  {
+    "file": "src/lib/connect-storage.ts",
+    "key": "CALLS_KEY (sparks_connect_calls_v1)",
+    "operation": "set",
+    "context": "Connect storage - saving calls"
+  },
+  {
+    "file": "src/lib/connect-storage.ts",
+    "key": "REQUESTS_KEY (sparks_connect_requests_v1)",
+    "operation": "get",
+    "context": "Connect storage - loading requests"
+  },
+  {
+    "file": "src/lib/connect-storage.ts",
+    "key": "REQUESTS_KEY (sparks_connect_requests_v1)",
+    "operation": "set",
+    "context": "Connect storage - saving requests"
+  },
+  {
+    "file": "src/lib/settings.ts",
+    "key": "SETTINGS_KEY (sparks_settings_v1)",
+    "operation": "get",
+    "context": "Settings - loading user settings"
+  },
+  {
+    "file": "src/lib/settings.ts",
+    "key": "SETTINGS_KEY (sparks_settings_v1)",
+    "operation": "set",
+    "context": "Settings - saving user settings"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "sparks_session",
+    "operation": "get",
+    "context": "Storage - getting session"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "sparks_session",
+    "operation": "get",
+    "context": "Storage - getting session (duplicate)"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "GLOBAL_POSTS_KEY (sparks_posts_v1)",
+    "operation": "get",
+    "context": "Storage - loading global posts/sparks"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "GLOBAL_POSTS_KEY (sparks_posts_v1)",
+    "operation": "set",
+    "context": "Storage - seeding initial posts"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "GLOBAL_POSTS_KEY (sparks_posts_v1)",
+    "operation": "set",
+    "context": "Storage - saving posts"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "GLOBAL_COMMENTS_KEY (sparks_comments_v1)",
+    "operation": "get",
+    "context": "Storage - loading global comments"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "GLOBAL_COMMENTS_KEY (sparks_comments_v1)",
+    "operation": "set",
+    "context": "Storage - saving comments"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_saved_ids_v1')",
+    "operation": "get",
+    "context": "Storage - getting user's saved post IDs"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_saved_ids_v1')",
+    "operation": "set",
+    "context": "Storage - saving user's saved post IDs"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_template_draft_${templateId}')",
+    "operation": "set",
+    "context": "Storage - saving template draft"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_template_draft_${templateId}')",
+    "operation": "get",
+    "context": "Storage - loading template draft"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_chats_v1')",
+    "operation": "get",
+    "context": "Storage - loading user chats"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_chats_v1')",
+    "operation": "set",
+    "context": "Storage - saving user chats"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_messages_v1')",
+    "operation": "get",
+    "context": "Storage - loading messages (line 463)"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_messages_v1')",
+    "operation": "get",
+    "context": "Storage - loading messages (line 473)"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_messages_v1')",
+    "operation": "set",
+    "context": "Storage - saving messages"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_messages_v1')",
+    "operation": "get",
+    "context": "Storage - loading messages for cleanup (line 826)"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_messages_v1')",
+    "operation": "set",
+    "context": "Storage - saving messages after cleanup (line 831)"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_offline_queue_v1')",
+    "operation": "get",
+    "context": "Storage - loading offline queue"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_offline_queue_v1')",
+    "operation": "set",
+    "context": "Storage - saving offline queue"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_offline_queue_v1')",
+    "operation": "get",
+    "context": "Storage - loading offline queue for processing (line 950)"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_offline_queue_v1')",
+    "operation": "remove",
+    "context": "Storage - clearing offline queue after sync"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_saved_ids_v1')",
+    "operation": "set",
+    "context": "Storage - saving saved IDs (line 1091)"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "GLOBAL_POSTS_KEY (sparks_posts_v1)",
+    "operation": "set",
+    "context": "Storage - saving posts (line 1162)"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "chatsKey (dynamic)",
+    "operation": "get",
+    "context": "Storage - loading chats for migration"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "chatsKey (dynamic)",
+    "operation": "set",
+    "context": "Storage - saving migrated chats"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "msgKey (dynamic)",
+    "operation": "get",
+    "context": "Storage - loading messages for migration"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "msgKey (dynamic)",
+    "operation": "set",
+    "context": "Storage - saving migrated messages"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "GLOBAL_NOTIFICATIONS_KEY (sparks_notifications_v1)",
+    "operation": "get",
+    "context": "Storage - loading global notifications"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "GLOBAL_NOTIFICATIONS_KEY (sparks_notifications_v1)",
+    "operation": "set",
+    "context": "Storage - saving global notifications"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "GLOBAL_NOTIFICATIONS_KEY (sparks_notifications_v1)",
+    "operation": "get",
+    "context": "Storage - loading notifications (line 1271)"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "GLOBAL_NOTIFICATIONS_KEY (sparks_notifications_v1)",
+    "operation": "set",
+    "context": "Storage - saving notifications (line 1280)"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_notifications_v1')",
+    "operation": "get",
+    "context": "Storage - loading legacy user notifications"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_notifications_v1')",
+    "operation": "remove",
+    "context": "Storage - removing legacy notifications after migration"
+  },
+  {
+    "file": "src/lib/storage.ts",
+    "key": "getUserKey('sparks_notifications_v1')",
+    "operation": "remove",
+    "context": "Storage - removing legacy notifications (line 1299)"
+  },
+  {
+    "file": "src/lib/studio.ts",
+    "key": "DRAFTS_KEY (sparks_drafts_v1)",
+    "operation": "get",
+    "context": "Studio - loading drafts"
+  },
+  {
+    "file": "src/lib/studio.ts",
+    "key": "DRAFTS_KEY (sparks_drafts_v1)",
+    "operation": "set",
+    "context": "Studio - saving unique drafts"
+  },
+  {
+    "file": "src/lib/studio.ts",
+    "key": "DRAFTS_KEY (sparks_drafts_v1)",
+    "operation": "set",
+    "context": "Studio - saving drafts (line 392)"
+  },
+  {
+    "file": "src/lib/theme.ts",
+    "key": "THEME_KEY (sparks_theme)",
+    "operation": "get",
+    "context": "Theme - loading saved theme preference"
+  },
+  {
+    "file": "src/lib/theme.ts",
+    "key": "THEME_KEY (sparks_theme)",
+    "operation": "set",
+    "context": "Theme - saving theme preference"
+  }
+]

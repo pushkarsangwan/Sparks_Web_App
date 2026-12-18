@@ -8,6 +8,7 @@ import {
   deleteComment,
   loadComments,
   toggleCommentLike,
+  subscribeCommentsRealtime,
 } from "@/lib/storage";
 import { Avatar } from "@/components/UI/Avatar";
 
@@ -42,15 +43,21 @@ export function CommentsSection({
   const [error, setError] = useState("");
 
   useEffect(() => {
+    // Initial load from local cache
     setComments(loadComments(sparkId));
 
-    // Keep in sync across tabs
-    const handleStorage = () => setComments(loadComments(sparkId));
-    window.addEventListener("sparks:posts-updated", handleStorage);
-    return () => window.removeEventListener("sparks:posts-updated", handleStorage);
+    // Subscribe to real-time updates
+    const unsub = subscribeCommentsRealtime(sparkId, (remoteComments) => {
+      setComments(remoteComments);
+      onCountChange?.(remoteComments.length);
+    });
+
+    return () => {
+      unsub();
+    };
   }, [sparkId]);
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!draft.trim()) return;
     const sessionAvatar = (() => {
       try {
@@ -61,33 +68,43 @@ export function CommentsSection({
       }
     })();
 
-    const created = addComment({
-      sparkId,
-      authorEntryNumber: currentEntryNumber,
-      authorName: currentUserName,
-      authorAvatarUrl: sessionAvatar,
-      content: draft,
-    });
+    try {
+      const created = await addComment({
+        sparkId,
+        authorEntryNumber: currentEntryNumber,
+        authorName: currentUserName,
+        authorAvatarUrl: sessionAvatar,
+        content: draft,
+      });
 
-    if (!created) {
+      if (!created) {
+        setError("Could not post the comment. Try again.");
+        return;
+      }
+      setDraft("");
+      setError("");
+      // Comments will update via real-time listener
+    } catch {
       setError("Could not post the comment. Try again.");
-      return;
     }
-    setDraft("");
-    setError("");
-    setComments(loadComments(sparkId));
-    onCountChange?.(loadComments(sparkId).length);
   };
 
-  const handleDelete = (commentId: string) => {
-    const next = deleteComment(sparkId, commentId);
-    setComments(next);
-    onCountChange?.(next.length);
+  const handleDelete = async (commentId: string) => {
+    try {
+      await deleteComment(sparkId, commentId);
+      // Comments will update via real-time listener
+    } catch {
+      setError("Could not delete comment. Try again.");
+    }
   };
 
-  const handleLike = (commentId: string) => {
-    const next = toggleCommentLike(sparkId, commentId, currentEntryNumber);
-    setComments(next);
+  const handleLike = async (commentId: string) => {
+    try {
+      await toggleCommentLike(sparkId, commentId, currentEntryNumber);
+      // Comments will update via real-time listener
+    } catch {
+      setError("Could not update like. Try again.");
+    }
   };
 
   return (

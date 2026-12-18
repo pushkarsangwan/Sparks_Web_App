@@ -28,8 +28,9 @@ import {
   mergeMessageLists,
   saveChatMessages,
   pullMessagesFromFirestore,
+  subscribeMessagesRealtime,
 } from "@/lib/storage";
-import { emitRealtimeEvent, subscribeChatRealtime } from "@/lib/realtime";
+import { emitRealtimeEvent } from "@/lib/realtime";
 import { Avatar } from "@/components/UI/Avatar";
 import { Button } from "@/components/UI/Button";
 import { getPublicProfile, getSession } from "@/lib/auth";
@@ -135,7 +136,7 @@ export function ChatWindow({
 
   useEffect(() => {
     let mounted = true;
-    let unsubscribe: (() => void) | null = null;
+    let unsubscribeMessages: (() => void) | null = null;
 
     const loadAndSyncMessages = () => {
       const session = getSession();
@@ -149,7 +150,17 @@ export function ChatWindow({
       setShowDeleteConfirm(false);
       onMessagesChange?.();
 
-      // Pull messages from Firestore for cross-device sync
+      // Subscribe to real-time messages from Firestore
+      if (unsubscribeMessages) {
+        unsubscribeMessages();
+      }
+      unsubscribeMessages = subscribeMessagesRealtime(chat.id, (remoteMsgs) => {
+        if (!mounted) return;
+        setMessages(remoteMsgs);
+        onMessagesChange?.();
+      });
+
+      // Pull messages from Firestore for cross-device sync (initial)
       pullMessagesFromFirestore(chat.id).then((mergedMsgs) => {
         if (mounted) {
           setMessages(mergedMsgs);
@@ -162,87 +173,24 @@ export function ChatWindow({
       const offlineNow = typeof navigator !== "undefined" && !navigator.onLine;
       setIsOffline(offlineNow);
       if (!offlineNow) {
-        const flushed = flushOfflineQueue();
-        if (flushed > 0) {
-          setMessages(loadMessages(chat.id));
-          onMessagesChange?.();
-        }
+        flushOfflineQueue().then((flushed) => {
+          if (flushed > 0) {
+            setMessages(loadMessages(chat.id));
+            onMessagesChange?.();
+          }
+        });
       }
     };
     updateOnlineState();
     window.addEventListener("online", updateOnlineState);
     window.addEventListener("offline", updateOnlineState);
 
-    const setupRealtimeSubscription = () => {
-      // Clean up existing subscription
-      if (unsubscribe) {
-        unsubscribe();
-        unsubscribe = null;
-      }
-
-      const session = getSession();
-      if (!session) return;
-
-      // Set up new realtime subscription
-      unsubscribe = subscribeChatRealtime({
-        chatId: chat.id,
-        entryNumber: currentEntryNumber,
-        onEvent: (event) => {
-          if (!mounted) return;
-
-          if (event.type === "message:new") {
-            // Save the incoming message to local storage first (for cross-browser/device sync)
-            // The event.message contains the full message from the sender
-            if (event.message) {
-              const existingMsgs = loadMessages(chat.id);
-              const alreadyExists = existingMsgs.some((m) => m.id === event.message!.id);
-              if (!alreadyExists) {
-                const merged = mergeMessageLists(existingMsgs, [event.message]);
-                saveChatMessages(chat.id, merged);
-              }
-            }
-            setMessages(loadMessages(chat.id));
-            markChatAsRead(chat.id, currentEntryNumber);
-            onMessagesChange?.();
-          } else if (
-            event.type === "typing:start" &&
-            event.entryNumber !== currentEntryNumber
-          ) {
-            setTypingUser(event.name || otherName);
-            if (remoteTypingClearTimer.current) {
-              clearTimeout(remoteTypingClearTimer.current);
-            }
-            remoteTypingClearTimer.current = setTimeout(() => {
-              setTypingUser(null);
-            }, 2200);
-          } else if (
-            event.type === "typing:stop" &&
-            event.entryNumber !== currentEntryNumber
-          ) {
-            setTypingUser(null);
-          } else if (event.type === "message:read") {
-            setMessages(loadMessages(chat.id));
-            onMessagesChange?.();
-          }
-        },
-        onFirestoreMessages: (remoteMsgs) => {
-          if (remoteMsgs.length > 0) {
-            setMessages((prev) =>
-              remoteMsgs.length >= prev.length ? remoteMsgs : prev
-            );
-          }
-        },
-      });
-    };
-
     // Initial load and setup
     loadAndSyncMessages();
-    setupRealtimeSubscription();
 
     // Listen for session changes (user switching accounts in same tab)
     const handleSessionChange = () => {
       loadAndSyncMessages();
-      setupRealtimeSubscription();
     };
     window.addEventListener("sparks:user-updated", handleSessionChange);
 
@@ -255,7 +203,7 @@ export function ChatWindow({
       if (remoteTypingClearTimer.current) {
         clearTimeout(remoteTypingClearTimer.current);
       }
-      if (unsubscribe) unsubscribe();
+      if (unsubscribeMessages) unsubscribeMessages();
     };
   }, [chat.id, currentEntryNumber, otherName, onMessagesChange]);
 
@@ -301,12 +249,12 @@ export function ChatWindow({
     e.target.value = "";
   };
 
-  const handleSend = (e?: React.FormEvent) => {
+  const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!draft.trim() && !pendingMedia) return;
 
     try {
-      const updated = appendChatMessage({
+      const updated = await appendChatMessage({
         chatId: chat.id,
         senderEntryNumber: currentEntryNumber,
         senderName: currentUserName,
@@ -350,11 +298,14 @@ export function ChatWindow({
     inputRef.current?.focus();
   };
 
-  const handleDeleteMsg = (messageId: string) => {
-    const updated = deleteMessage(chat.id, messageId);
-    setMessages(updated);
-    setOpenMenuMsgId(null);
-    onMessagesChange?.();
+  const handleDeleteMsg = async (messageId: string) => {
+    try {
+      await deleteMessage(chat.id, messageId);
+      setOpenMenuMsgId(null);
+      onMessagesChange?.();
+    } catch {
+      setError("Could not delete message. Try again.");
+    }
   };
 
   const handleDeleteCurrentChat = () => {

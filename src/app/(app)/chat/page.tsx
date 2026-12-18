@@ -127,13 +127,13 @@ export default function ChatPage() {
     return chats.find((c) => c.id === selectedChatId) || null;
   }, [chats, selectedChatId]);
 
-  const handleSparkChat = useCallback((sparkId: string) => {
+  const handleSparkChat = useCallback(async (sparkId: string) => {
     if (!session) return;
     const sparks = loadSparks();
     const spark = sparks.find((s) => s.id === sparkId);
     if (!spark) return;
 
-    const chat = startOrOpenSparkChat({
+    const chat = await startOrOpenSparkChat({
       currentUserEntry: session.entryNumber,
       currentUserName: session.name,
       spark,

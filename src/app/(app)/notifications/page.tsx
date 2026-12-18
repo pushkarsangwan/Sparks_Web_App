@@ -10,8 +10,8 @@ import {
   markNotificationAsRead,
   markAllNotificationsAsRead,
   deleteNotification,
-  Notification,
 } from "@/lib/storage";
+import type { Notification } from "@/types/index";
 import { Bell, Heart, MessageCircle, Sparkles, Trash2, CheckCheck, UserPlus, UserMinus, Shield, Clock, Check, X } from "lucide-react";
 import {
   updateJoinRequest,
@@ -262,7 +262,7 @@ export default function NotificationsPage() {
 
             // Get spark title
             const spark = loadSparks().find((s) => s.id === notification.sparkId);
-            const sparkTitle = spark?.title || notification.sparkTitle || "a Spark";
+            const sparkTitle = spark?.title || notification.callTitle || "a Spark";
 
             const actionText =
               notification.type === "like"
@@ -288,7 +288,7 @@ export default function NotificationsPage() {
               notification.type === "like" || notification.type === "comment"
                 ? sparkTitle
                 : notification.type === "message"
-                ? notification.sparkTitle || ""
+                ? notification.callTitle || ""
                 : notification.callTitle || "";
 
             return (

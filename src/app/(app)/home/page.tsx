@@ -99,9 +99,9 @@ export default function HomePage() {
   }, [router]);
 
   const handleSwipeToChat = useCallback(
-    (spark: Spark) => {
+    async (spark: Spark) => {
       if (!session) return;
-      const chat = startOrOpenSparkChat({
+      const chat = await startOrOpenSparkChat({
         currentUserEntry: session.entryNumber,
         currentUserName: session.name,
         spark,
@@ -116,12 +116,12 @@ export default function HomePage() {
     setSendToSpark(spark);
   }, []);
 
-  const handleSendToChat = useCallback((chat: any) => {
+  const handleSendToChat = useCallback(async (chat: any) => {
     if (!session || !sendToSpark) return;
 
     // If the chat is with the spark author (new chat), open or create the direct chat first
     if (chat.id.startsWith("author-")) {
-      startOrOpenSparkChat({
+      await startOrOpenSparkChat({
         currentUserEntry: session.entryNumber,
         currentUserName: session.name,
         spark: sendToSpark,
