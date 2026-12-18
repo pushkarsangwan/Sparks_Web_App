@@ -21,7 +21,7 @@ import {
   updateSpark,
 } from "@/lib/storage";
 import { getSession, getPublicProfile } from "@/lib/auth";
-import { loadSettings, getHoverZoomSetting } from "@/lib/settings";
+import { loadSettings, getHoverZoomSetting, getSwipeActionsSetting } from "@/lib/settings";
 import { Avatar } from "@/components/UI/Avatar";
 import { UserProfilePopover } from "@/components/UI/UserProfilePopover";
 import { CommentsSection } from "@/components/Sparks/CommentsSection";
@@ -70,6 +70,7 @@ export function SparkCard({
   const [heartFlash, setHeartFlash] = useState(false);
   const [isHoverFocused, setIsHoverFocused] = useState(false);
   const [settingEnabled, setSettingEnabled] = useState(true);
+  const [swipeEnabled, setSwipeEnabled] = useState(true);
   const [expanded, setExpanded] = useState(false);
   const [showComments, setShowComments] = useState(false);
   const [commentsCount, setCommentsCount] = useState(spark.commentsCount);
@@ -105,6 +106,10 @@ export function SparkCard({
     const enabled = hoverFocusEnabled !== undefined ? hoverFocusEnabled : getHoverZoomSetting();
     setSettingEnabled(enabled);
 
+    // Initialize swipe actions setting
+    const swipeEnabledSetting = getSwipeActionsSetting();
+    setSwipeEnabled(swipeEnabledSetting);
+
     // Listen for settings changes
     const syncSetting = () => {
       if (hoverFocusEnabled !== undefined) {
@@ -112,6 +117,7 @@ export function SparkCard({
       } else {
         setSettingEnabled(getHoverZoomSetting());
       }
+      setSwipeEnabled(getSwipeActionsSetting());
     };
     window.addEventListener("sparks:settings-updated", syncSetting);
 
@@ -198,12 +204,14 @@ export function SparkCard({
   };
 
   const startDrag = (clientX: number) => {
+    if (!swipeEnabled) return;
     if (hoverTimer.current) clearTimeout(hoverTimer.current);
     dragStartX.current = clientX;
     didDrag.current = false;
   };
 
   const moveDrag = (clientX: number) => {
+    if (!swipeEnabled) return;
     if (dragStartX.current === null) return;
     const delta = clientX - dragStartX.current;
     if (Math.abs(delta) > 8) didDrag.current = true;
@@ -215,6 +223,11 @@ export function SparkCard({
   };
 
   const endDrag = () => {
+    if (!swipeEnabled) {
+      setDragX(0);
+      dragStartX.current = null;
+      return;
+    }
     if (dragX > 64) {
       onSwipeToChat(spark);
     } else if (dragX < -52) {
@@ -227,16 +240,19 @@ export function SparkCard({
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
+    if (!swipeEnabled) return;
     e.preventDefault();
     startDrag(e.touches[0].clientX);
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
+    if (!swipeEnabled) return;
     e.preventDefault();
     moveDrag(e.touches[0].clientX);
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
+    if (!swipeEnabled) return;
     endDrag();
   };
 
@@ -286,7 +302,7 @@ export function SparkCard({
           onClick={handleCollapse}
         >
           <div
-            className="relative z-10 w-full max-w-3xl max-h-[90vh] rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border)] shadow-2xl overflow-hidden transition-all duration-300"
+            className="relative z-10 w-full max-w-3xl max-h-[65vh] rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border)] shadow-2xl overflow-y-auto pr-2 transition-all duration-300"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Close button at top-right */}
@@ -488,10 +504,10 @@ export function SparkCard({
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
           onMouseDown={(e) => {
-            if (e.button === 0) startDrag(e.clientX);
+            if (e.button === 0 && swipeEnabled) startDrag(e.clientX);
           }}
           onMouseMove={(e) => {
-            if (dragStartX.current !== null) moveDrag(e.clientX);
+            if (dragStartX.current !== null && swipeEnabled) moveDrag(e.clientX);
           }}
           onMouseUp={endDrag}
           style={{

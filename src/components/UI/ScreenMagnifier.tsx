@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { loadSettings } from "@/lib/settings";
 import { X, Maximize2, Minimize2, Move } from "lucide-react";
 
 const MAGNIFICATION = 2.5;
@@ -25,12 +24,16 @@ export function ScreenMagnifier() {
   const animationRef = useRef<number | undefined>(undefined);
   const mouseRef = useRef({ x: 0, y: 0 });
 
-  // Sync with the persisted settings toggle.
+  // Sync with the persisted settings toggle (using localStorage directly since setting was removed)
   useEffect(() => {
-    setEnabled(loadSettings().screenMagnifier);
-    const handle = () => setEnabled(loadSettings().screenMagnifier);
-    window.addEventListener("sparks:settings-updated", handle);
-    return () => window.removeEventListener("sparks:settings-updated", handle);
+    try {
+      const raw = localStorage.getItem("sparks_app_settings");
+      const settings = raw ? JSON.parse(raw) : {};
+      // Screen magnifier setting was removed, default to false
+      setEnabled(false);
+    } catch {
+      setEnabled(false);
+    }
   }, []);
 
   // Track the cursor; reposition continuously while follow-mouse is active.

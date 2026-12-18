@@ -24,6 +24,7 @@ export default function NotificationsPage() {
   const router = useRouter();
   const [session, setSession] = useState<Session | null>(null);
   const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [processingRequests, setProcessingRequests] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     const s = getSession();
@@ -98,9 +99,25 @@ export default function NotificationsPage() {
         return;
       }
 
-      updateJoinRequest(notification.requestId, "accepted");
+      // Optimistic UI: immediately remove notification and disable buttons
+      const requestId = notification.requestId;
+      setProcessingRequests(prev => new Set(prev).add(requestId));
+
+      // Optimistically remove the notification
+      setNotifications(prev => prev.filter(n => n.id !== notification.id));
+
+      updateJoinRequest(requestId, "accepted");
       toast.success("Request accepted");
-      setNotifications(loadNotifications());
+
+      // Refresh after a short delay to sync with storage
+      setTimeout(() => {
+        setNotifications(loadNotifications());
+        setProcessingRequests(prev => {
+          const next = new Set(prev);
+          next.delete(requestId);
+          return next;
+        });
+      }, 500);
     },
     []
   );
@@ -110,9 +127,25 @@ export default function NotificationsPage() {
       e.stopPropagation();
       if (!notification.requestId || !notification.callId) return;
 
-      updateJoinRequest(notification.requestId, "ignored");
+      // Optimistic UI: immediately remove notification and disable buttons
+      const requestId = notification.requestId;
+      setProcessingRequests(prev => new Set(prev).add(requestId));
+
+      // Optimistically remove the notification
+      setNotifications(prev => prev.filter(n => n.id !== notification.id));
+
+      updateJoinRequest(requestId, "ignored");
       toast.info("Request ignored");
-      setNotifications(loadNotifications());
+
+      // Refresh after a short delay to sync with storage
+      setTimeout(() => {
+        setNotifications(loadNotifications());
+        setProcessingRequests(prev => {
+          const next = new Set(prev);
+          next.delete(requestId);
+          return next;
+        });
+      }, 500);
     },
     []
   );

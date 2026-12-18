@@ -237,8 +237,8 @@ export default function SparkDetailPage() {
         {spark.title}
       </h1>
 
-      {/* Body — full markdown rendering */}
-      <div className="px-1">
+      {/* Body — full markdown rendering with scrolling */}
+      <div className="px-1 max-h-[65vh] overflow-y-auto pr-2">
         <SparkContentView body={spark.body} />
       </div>
 

@@ -1,7 +1,7 @@
 import { Chat, Comment, Message, MessageReplyPreview, Spark, SparkPreview } from "@/types/index";
 import { SEED_SPARKS } from "./constants";
 import { emitRealtimeEvent } from "./realtime";
-import { doc, setDoc, collection, getDocs, query, orderBy, limit } from "firebase/firestore";
+import { doc, setDoc, collection, getDocs, query, orderBy, limit, where, onSnapshot } from "firebase/firestore";
 import { db } from "./firebase";
 
 // Get current user's entry number for user-specific storage
@@ -148,6 +148,57 @@ export async function pullSparksFromFirestore(): Promise<Spark[]> {
     return merged;
   } catch {
     return loadSparks();
+  }
+}
+
+/** Subscribe to real-time Sparks updates from Firestore */
+export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  try {
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const postsQuery = query(
+      collection(db, "posts"),
+      orderBy("createdAt", "desc"),
+      limit(100)
+    );
+    const unsub = onSnapshot(
+      postsQuery,
+      (snapshot) => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          const remoteSparks: Spark[] = [];
+          snapshot.forEach((d) => {
+            const data = d.data() as Omit<Spark, "id"> & { id?: string };
+            remoteSparks.push({ ...data, id: data.id || d.id });
+          });
+
+          // Merge with local
+          const localSparks = loadSparks();
+          const byId = new Map<string, Spark>();
+          for (const s of localSparks) byId.set(s.id, s);
+          for (const s of remoteSparks) {
+            const existing = byId.get(s.id);
+            if (!existing || new Date(s.updatedAt).getTime() >= new Date(existing.updatedAt).getTime()) {
+              byId.set(s.id, s);
+            }
+          }
+          const merged = Array.from(byId.values()).sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+          saveSparks(merged);
+          onUpdate(merged);
+        }, 500);
+      },
+      () => {
+        // Silently fall back to localStorage when offline / rules restrict
+      }
+    );
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsub();
+    };
+  } catch {
+    return () => {};
   }
 }
 
@@ -552,6 +603,75 @@ export async function pullChatsFromFirestore(entryNumber: string): Promise<Chat[
     return merged;
   } catch {
     return loadChats();
+  }
+}
+
+/** Subscribe to real-time chats updates from Firestore for a user */
+export function subscribeChatsRealtime(entryNumber: string, onUpdate: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  try {
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const chatsQuery = query(
+      collection(db, "chats"),
+      where("participants", "array-contains", entryNumber)
+    );
+    const unsub = onSnapshot(
+      chatsQuery,
+      () => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(onUpdate, 500);
+      },
+      () => {
+        // Silently fall back to localStorage when offline / rules restrict
+      }
+    );
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsub();
+    };
+  } catch {
+    return () => {};
+  }
+}
+
+/** Subscribe to real-time messages updates from Firestore for a chat */
+export function subscribeMessagesRealtime(chatId: string, onUpdate: (messages: Message[]) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  try {
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const messagesQuery = query(
+      collection(db, "messages"),
+      where("chatId", "==", chatId),
+      orderBy("createdAt", "asc")
+    );
+    const unsub = onSnapshot(
+      messagesQuery,
+      (snapshot) => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          const remoteMsgs: Message[] = [];
+          snapshot.forEach((d) => {
+            const data = d.data() as Omit<Message, "id"> & { id?: string };
+            remoteMsgs.push({ ...data, id: data.id || d.id });
+          });
+
+          // Merge with local
+          const localMsgs = loadMessages(chatId);
+          const merged = mergeMessageLists(localMsgs, remoteMsgs);
+          saveChatMessages(chatId, merged);
+          onUpdate(merged);
+        }, 500);
+      },
+      () => {
+        // Silently fall back to localStorage when offline / rules restrict
+      }
+    );
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsub();
+    };
+  } catch {
+    return () => {};
   }
 }
 

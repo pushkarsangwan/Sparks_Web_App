@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Spark, Session } from "@/types/index";
 import { CATEGORIES, SEED_SPARKS } from "@/lib/constants";
-import { loadSparks, toggleSparkLike, toggleSavedSpark, loadSavedSparkIds, startOrOpenSparkChat, appendChatMessage, pullSparksFromFirestore } from "@/lib/storage";
+import { loadSparks, toggleSparkLike, toggleSavedSpark, loadSavedSparkIds, startOrOpenSparkChat, appendChatMessage, pullSparksFromFirestore, subscribeSparksRealtime } from "@/lib/storage";
 import { getSession } from "@/lib/auth";
 import { SparkCard } from "@/components/Sparks/SparkCard";
 import { Plus } from "lucide-react";
@@ -44,6 +44,11 @@ export default function HomePage() {
       setSparks(merged);
     });
 
+    // Set up real-time Firestore listener for cross-device sync
+    const unsubSparks = subscribeSparksRealtime((merged) => {
+      setSparks(merged);
+    });
+
     const settings = loadSettings();
     setHoverZoomEnabled(settings.hoverZoom);
 
@@ -70,6 +75,7 @@ export default function HomePage() {
     window.addEventListener("sparks:user-updated", handleSessionChange);
 
     return () => {
+      unsubSparks();
       window.removeEventListener("sparks:settings-updated", handleSettingsUpdate);
       window.removeEventListener("sparks:posts-updated", handlePostsUpdate);
       window.removeEventListener("storage", handlePostsUpdate);

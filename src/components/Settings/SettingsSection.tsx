@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Bell, Shield, Sliders, Sparkles, User, Maximize2, Minimize2, Move } from "lucide-react";
+import { Bell, Shield, Sliders, Sparkles, User, Move } from "lucide-react";
 import { loadSettings, saveSettings, SettingsState } from "@/lib/settings";
 
 export function SettingsSection() {
@@ -104,33 +104,33 @@ export function SettingsSection() {
           </button>
         </div>
 
-        {/* Screen Magnifier */}
+        {/* Swipe Actions on Sparks */}
         <div className="p-5 flex items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <div className="p-2 rounded-[var(--radius-md)] bg-[var(--accent)]/10 text-[var(--accent)] mt-0.5">
-              <Maximize2 className="w-5 h-5" />
+              <Move className="w-5 h-5" />
             </div>
             <div>
               <h3 className="text-sm font-semibold text-[var(--fg)]">
-                Screen Magnifier
+                Swipe Actions on Sparks
               </h3>
               <p className="text-xs text-[var(--fg-muted)] mt-0.5">
-                Movable viewport showing a magnified view of the screen content. Drag to reposition; toggle follow-mouse mode.
+                Swipe right on a Spark to chat with the author, swipe left to save/unsave.
               </p>
             </div>
           </div>
           <button
             type="button"
             role="switch"
-            aria-checked={settings.screenMagnifier}
-            onClick={() => updateSetting("screenMagnifier", !settings.screenMagnifier)}
+            aria-checked={settings.swipeActionsEnabled}
+            onClick={() => updateSetting("swipeActionsEnabled", !settings.swipeActionsEnabled)}
             className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-              settings.screenMagnifier ? "bg-[var(--accent)]" : "bg-[var(--surface)] border-[var(--border)]"
+              settings.swipeActionsEnabled ? "bg-[var(--accent)]" : "bg-[var(--surface)] border-[var(--border)]"
             }`}
           >
             <span
               className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
-                settings.screenMagnifier ? "translate-x-5" : "translate-x-0"
+                settings.swipeActionsEnabled ? "translate-x-5" : "translate-x-0"
               }`}
             />
           </button>

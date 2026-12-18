@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, CheckCircle, AlertCircle, Loader2 } from "lucide-react";
 import {
   createSession,
   EntryAlreadyRegisteredError,
@@ -16,6 +16,7 @@ import {
   StoredAccount,
   validateEntryForm,
   validatePasswordRules,
+  validateEntryNumberStrict,
 } from "@/lib/auth";
 import { PasswordInput } from "./PasswordInput";
 import { PasswordSetup } from "./PasswordSetup";
@@ -45,6 +46,10 @@ export function EntryForm() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [statusNotice, setStatusNotice] = useState("");
 
+  // Cloud verification state
+  const [entryCheckStatus, setEntryCheckStatus] = useState<"idle" | "checking" | "available" | "registered">("idle");
+  const entryCheckTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
     const active = getSession();
     if (active) {
@@ -72,6 +77,7 @@ export function EntryForm() {
     setDuplicateEntry(null);
     setHasInteracted(false);
     setStatusNotice("");
+    setEntryCheckStatus("idle");
   };
 
   const switchToReturningFor = (entryNumber: string) => {
@@ -88,6 +94,7 @@ export function EntryForm() {
     setDuplicateEntry(null);
     setHasInteracted(false);
     setStatusNotice("");
+    setEntryCheckStatus("idle");
   };
 
   const handleForgotPassword = () => {
@@ -99,6 +106,42 @@ export function EntryForm() {
     setDuplicateEntry(null);
     setHasInteracted(false);
     setStatusNotice("Local password cleared. You can set up a fresh session.");
+    setEntryCheckStatus("idle");
+  };
+
+  // Debounced cloud check for entry number
+  const checkEntryNumberCloud = (entryNumber: string) => {
+    if (entryCheckTimeoutRef.current) {
+      clearTimeout(entryCheckTimeoutRef.current);
+    }
+
+    const normalized = entryNumber.trim().toUpperCase();
+    if (normalized.length !== 11) {
+      setEntryCheckStatus("idle");
+      return;
+    }
+
+    // Validate format first
+    const validation = validateEntryNumberStrict(normalized);
+    if (!validation.isValid) {
+      setEntryCheckStatus("idle");
+      return;
+    }
+
+    setEntryCheckStatus("checking");
+
+    entryCheckTimeoutRef.current = setTimeout(async () => {
+      try {
+        const remoteAcc = await getRemoteAccount(normalized);
+        if (remoteAcc) {
+          setEntryCheckStatus("registered");
+        } else {
+          setEntryCheckStatus("available");
+        }
+      } catch {
+        setEntryCheckStatus("idle");
+      }
+    }, 300);
   };
 
   const handleFieldChange = (
@@ -115,6 +158,11 @@ export function EntryForm() {
         ? getStoredAccount(normalizedEntry)
         : null;
       setDuplicateEntry(existing ? normalizedEntry : null);
+
+      // Trigger cloud check on entry number change
+      if (field === "entryNumber") {
+        checkEntryNumberCloud(nextData.entryNumber);
+      }
 
       if (hasInteracted) {
         const validation = validateEntryForm(
@@ -203,7 +251,7 @@ export function EntryForm() {
 
       setIsSubmitting(true);
       try {
-        loginReturningUser(formData.entryNumber, formData.password);
+        await loginReturningUser(formData.entryNumber, formData.password);
         router.push("/home");
       } catch (err) {
         const msg =
@@ -303,8 +351,77 @@ export function EntryForm() {
     (mode === "first-time" && (Boolean(duplicateEntry) || (hasInteracted && !isFirstTimeValid))) ||
     (mode === "returning" && hasInteracted && !isReturningValid);
 
+  const getEntryCheckIcon = () => {
+    switch (entryCheckStatus) {
+      case "checking":
+        return <Loader2 className="w-4 h-4 animate-spin text-[var(--fg-muted)]" />;
+      case "available":
+        return <CheckCircle className="w-4 h-4 text-[var(--success)]" />;
+      case "registered":
+        return <AlertCircle className="w-4 h-4 text-[var(--error)]" />;
+      default:
+        return null;
+    }
+  };
+
+  const getEntryCheckLabel = () => {
+    switch (entryCheckStatus) {
+      case "checking":
+        return "Checking...";
+      case "available":
+        return "Available for registration";
+      case "registered":
+        return "Already registered on another device";
+      default:
+        return "";
+    }
+  };
+
+  const getEntryCheckColor = () => {
+    switch (entryCheckStatus) {
+      case "available":
+        return "text-[var(--success)]";
+      case "registered":
+        return "text-[var(--error)]";
+      default:
+        return "text-[var(--fg-muted)]";
+    }
+  };
+
   return (
     <div className="rounded-2xl bg-[var(--bg-elevated)]/95 border border-[var(--border)] p-6 shadow-[0_24px_64px_rgba(0,0,0,0.35)] backdrop-blur-sm">
+      {/* New User / Returning User Tabs */}
+      <div className="flex mb-4 border-b border-[var(--border)]">
+        <button
+          type="button"
+          onClick={switchToFirstTime}
+          className={`flex-1 py-2 px-4 text-sm font-medium transition-colors ${
+            mode === "first-time"
+              ? "text-[#991B1B] bg-[#FCD34D] border-b-2 border-[#FCD34D]"
+              : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
+          }`}
+        >
+          New User
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (returningAccount) {
+              switchToReturningFor(returningAccount.entryNumber);
+            } else {
+              setStatusNotice("No returning account found. Please register as a new user.");
+            }
+          }}
+          className={`flex-1 py-2 px-4 text-sm font-medium transition-colors ${
+            mode === "returning"
+              ? "text-[#991B1B] bg-[#FCD34D] border-b-2 border-[#FCD34D]"
+              : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
+          }`}
+        >
+          Returning User
+        </button>
+      </div>
+
       {mode === "returning" && returningAccount && (
         <div className="mb-4 text-center">
           <p className="text-sm font-semibold text-[#F5BA42]">
@@ -354,25 +471,35 @@ export function EntryForm() {
           <label htmlFor="entry-number" className="sr-only">
             Entry Number
           </label>
-          <input
-            id="entry-number"
-            type="text"
-            name="entryNumber"
-            placeholder="< Entry Number here (11 digits) >"
-            value={formData.entryNumber}
-            onChange={(e) => handleFieldChange("entryNumber", e.target.value)}
-            maxLength={11}
-            disabled={isSubmitting || mode === "returning"}
-            readOnly={mode === "returning"}
-            autoComplete="username"
-            className={`w-full px-4 py-3 rounded-[10px] bg-[var(--surface)] border text-[15px] text-[var(--fg)] placeholder-[var(--fg-muted)] focus:outline-none focus:ring-2 transition-all duration-150 ${
-              formData.entryNumber ? "font-mono uppercase" : ""
-            } ${mode === "returning" ? "opacity-80 cursor-default" : ""} ${
-              errors.entryNumber
-                ? "border-[var(--error)] focus:border-[var(--error)] focus:ring-[var(--error)]/25"
-                : "border-[var(--border-hover)] focus:border-[var(--spark-gold)] focus:ring-[var(--spark-gold)]/25"
-            }`}
-          />
+          <div className="relative">
+            <input
+              id="entry-number"
+              type="text"
+              name="entryNumber"
+              placeholder="< Entry Number here >"
+              value={formData.entryNumber}
+              onChange={(e) => handleFieldChange("entryNumber", e.target.value)}
+              maxLength={11}
+              disabled={isSubmitting || mode === "returning"}
+              readOnly={mode === "returning"}
+              autoComplete="username"
+              className={`w-full px-4 py-3 rounded-[10px] bg-[var(--surface)] border text-[15px] text-[var(--fg)] placeholder-[var(--fg-muted)] focus:outline-none focus:ring-2 transition-all duration-150 pr-12 ${
+                formData.entryNumber ? "font-mono uppercase" : ""
+              } ${mode === "returning" ? "opacity-80 cursor-default" : ""} ${
+                errors.entryNumber
+                  ? "border-[var(--error)] focus:border-[var(--error)] focus:ring-[var(--error)]/25"
+                  : "border-[var(--border-hover)] focus:border-[var(--spark-gold)] focus:ring-[var(--spark-gold)]/25"
+              }`}
+            />
+            {mode === "first-time" && formData.entryNumber && (
+              <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                {getEntryCheckIcon()}
+                <span className={`text-xs ${getEntryCheckColor()}`}>
+                  {getEntryCheckLabel()}
+                </span>
+              </div>
+            )}
+          </div>
           {errors.entryNumber && (
             <p className="text-[var(--error)] text-xs mt-1.5 pl-1" role="alert">
               {errors.entryNumber}

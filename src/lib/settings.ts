@@ -1,12 +1,12 @@
 export interface SettingsState {
   hoverZoom: boolean;
-  screenMagnifier: boolean;
+  swipeActionsEnabled: boolean;
   compactMode: boolean;
 }
 
 export const DEFAULT_SETTINGS: SettingsState = {
   hoverZoom: true,
-  screenMagnifier: false,
+  swipeActionsEnabled: true,
   compactMode: false,
 };
 
@@ -35,4 +35,8 @@ export function saveSettings(settings: Partial<SettingsState>): SettingsState {
 
 export function getHoverZoomSetting(): boolean {
   return loadSettings().hoverZoom;
+}
+
+export function getSwipeActionsSetting(): boolean {
+  return loadSettings().swipeActionsEnabled;
 }

@@ -10,13 +10,25 @@ const LAST_ENTRY_KEY = 'sparks_last_entry';
 export const PASSWORD_MIN_LENGTH = 6;
 export const PASSWORD_MAX_LENGTH = 128;
 
+// Official department codes (2 characters each)
+export const VALID_DEPARTMENT_CODES = [
+  'CS', 'AI', 'ME', 'CH', 'CE', 'ES', 'EP', 'DA', 'EE', 'IC', 'MM', 'BM', 'CY', 'HS', 'MA', 'PH'
+] as const;
+
+export type DepartmentCode = typeof VALID_DEPARTMENT_CODES[number];
+
+// Valid program letters
+export const VALID_PROGRAM_LETTERS = ['B', 'M', 'S', 'Z'] as const;
+export type ProgramLetter = typeof VALID_PROGRAM_LETTERS[number];
+
 export interface StoredAccount {
   name: string;
   entryNumber: string;
   avatarUrl?: string;
   coverUrl?: string;
   bio?: string;
-  password: string;
+  password: string; // Local storage only - never sent to Firestore
+  passwordHash?: string; // For cloud verification
   joinedAt: string;
   lastLogin: string;
 }
@@ -95,6 +107,64 @@ export interface EntryValidationResult {
   };
 }
 
+/**
+ * Validates an entry number against the strict institutional format:
+ * - Digits 1-4: Entry year (e.g., 2025) - 4 digits
+ * - Digits 5-6: Department code (CS, AI, ME, CH, CE, ES, EP, DA, EE, IC, MM, BM, CY, HS, MA, PH) - 2 letters
+ * - Digit 7: Program letter (B=B.Tech, M=M.Tech, S=M.Sc/B.Sc, Z=Ph.D) - 1 letter
+ * - Digits 8-11: Roll number - 4 digits
+ * Total: 11 characters
+ * Format: ^\d{4}(CS|AI|ME|CH|CE|ES|EP|DA|EE|IC|MM|BM|CY|HS|MA|PH)[BMSZ]\d{4}$
+ */
+export function validateEntryNumberStrict(entryNumber: string): { isValid: boolean; error: string } {
+  const trimmed = entryNumber.trim().toUpperCase();
+
+  if (!trimmed) {
+    return { isValid: false, error: 'Entry number is required' };
+  }
+
+  if (trimmed.length !== 11) {
+    return { isValid: false, error: 'Entry number must be exactly 11 characters' };
+  }
+
+  // Check year (first 4 digits)
+  const yearPart = trimmed.substring(0, 4);
+  if (!/^\d{4}$/.test(yearPart)) {
+    return { isValid: false, error: 'First 4 digits must be a valid enrollment year (e.g., 2025)' };
+  }
+  const year = parseInt(yearPart, 10);
+  const currentYear = new Date().getFullYear();
+  if (year < 2000 || year > currentYear + 1) {
+    return { isValid: false, error: `Enrollment year must be between 2000 and ${currentYear + 1}` };
+  }
+
+  // Check department code (chars 5-6)
+  const deptPart = trimmed.substring(4, 6);
+  if (!VALID_DEPARTMENT_CODES.includes(deptPart as DepartmentCode)) {
+    return {
+      isValid: false,
+      error: 'Characters 5-6 must be a valid department code (CS, AI, ME, CH, CE, ES, EP, DA, EE, IC, MM, BM, CY, HS, MA, PH)'
+    };
+  }
+
+  // Check program letter (char 7)
+  const programPart = trimmed.substring(6, 7);
+  if (!VALID_PROGRAM_LETTERS.includes(programPart as ProgramLetter)) {
+    return {
+      isValid: false,
+      error: 'Character 7 must be a valid program code (B=B.Tech, M=M.Tech, S=M.Sc/B.Sc, Z=Ph.D)'
+    };
+  }
+
+  // Check roll number (chars 8-11)
+  const rollPart = trimmed.substring(7, 11);
+  if (!/^\d{4}$/.test(rollPart)) {
+    return { isValid: false, error: 'Last 4 digits must be your roll number (0000-9999)' };
+  }
+
+  return { isValid: true, error: '' };
+}
+
 export function validateEntryForm(
   name: string,
   entryNumber: string,
@@ -122,15 +192,12 @@ export function validateEntryForm(
   if (!trimmedEntry) {
     entryNumberError = 'Entry number is required';
     errors.push(entryNumberError);
-  } else if (trimmedEntry.length !== 11) {
-    entryNumberError = 'Entry number must be an 11-character code (e.g. 2024CS10042)';
-    errors.push(entryNumberError);
-  } else if (!/^\d{4}/.test(trimmedEntry)) {
-    entryNumberError = 'First 4 characters must be enrollment year digits (e.g. 2024)';
-    errors.push(entryNumberError);
-  } else if (!/^\d{4}[a-zA-Z0-9]{7}$/.test(trimmedEntry)) {
-    entryNumberError = 'Entry number must be an 11-character alphanumeric code';
-    errors.push(entryNumberError);
+  } else {
+    const entryValidation = validateEntryNumberStrict(trimmedEntry);
+    if (!entryValidation.isValid) {
+      entryNumberError = entryValidation.error;
+      errors.push(entryNumberError);
+    }
   }
 
   if (requirePassword) {
@@ -150,6 +217,26 @@ export function validateEntryForm(
       password: passwordError,
     },
   };
+}
+
+/**
+ * Hashes a password using Web Crypto API (SHA-256)
+ * Used for cloud verification - never stores plain password in Firestore
+ */
+export async function hashPassword(password: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const data = encoder.encode(password);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Verifies a password against its hash
+ */
+export async function verifyPassword(password: string, hash: string): Promise<boolean> {
+  const computedHash = await hashPassword(password);
+  return computedHash === hash;
 }
 
 async function checkRemoteEntryExists(entryNumber: string): Promise<boolean> {
@@ -173,14 +260,14 @@ export async function getRemoteAccount(entryNumber: string): Promise<StoredAccou
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800)),
     ]);
     if (!snap || !snap.exists()) return null;
-    const data = snap.data() as Partial<User> & { password?: string; lastLogin?: string; joinedAt?: string };
-    // We don't store password in Firestore, so we can't fully reconstruct StoredAccount
-    // But we can return the profile data for name enforcement
+    const data = snap.data() as Partial<User> & { passwordHash?: string; lastLogin?: string; joinedAt?: string; createdAt?: string };
+    // Return profile data including password hash for cloud verification
     return {
       entryNumber,
       name: data.name || '',
       avatarUrl: data.avatarUrl,
-      password: '', // Not stored in Firestore
+      password: '', // Never stored in Firestore
+      passwordHash: data.passwordHash, // For cloud verification
       joinedAt: data.createdAt || data.joinedAt || new Date().toISOString(),
       lastLogin: data.updatedAt || data.lastLogin || new Date().toISOString(),
     } as StoredAccount;
@@ -253,10 +340,14 @@ export async function createSession(
   }
 
   const now = new Date().toISOString();
+  // Hash password for cloud verification (never store plain password in Firestore)
+  const passwordHash = await hashPassword(password);
+
   const account: StoredAccount = {
     name: normalizedName,
     entryNumber: normalizedEntry,
     password, // Case-sensitive, localStorage only
+    passwordHash, // For cloud verification
     joinedAt: now,
     lastLogin: now,
   };
@@ -279,13 +370,14 @@ export async function createSession(
     window.dispatchEvent(new Event('sparks:user-updated'));
   }
 
-  // Sync only public profile metadata to Firestore (never password).
-  const user: User = {
+  // Sync profile metadata AND password hash to Firestore (never plain password).
+  const user: User & { passwordHash?: string } = {
     entryNumber: session.entryNumber,
     name: session.name,
     stats: { postsCount: 0, followersCount: 0, followingCount: 0 },
     createdAt: session.joinedAt,
     updatedAt: session.lastLogin,
+    passwordHash,
   };
 
   try {
@@ -301,42 +393,78 @@ export async function createSession(
   return session;
 }
 
-export function validatePassword(
+export async function validatePassword(
   password: string,
   entryNumber?: string
-): boolean {
+): Promise<boolean> {
   const target = entryNumber
     ? getStoredAccount(entryNumber)
     : getReturningAccount();
   if (!target) return false;
-  return target.password === password;
+
+  // First try local password
+  if (target.password === password) return true;
+
+  // If no local password match but has hash, verify against cloud hash
+  if (target.passwordHash) {
+    return await verifyPassword(password, target.passwordHash);
+  }
+
+  return false;
 }
 
 /**
  * Returning user login: validates password against localStorage account
  * and restores the active session.
+ * If no local account, checks Firestore for password hash (cross-device login).
  * Also enforces name consistency with remote profile if exists.
  */
-export function loginReturningUser(
+export async function loginReturningUser(
   entryNumber: string,
   password: string
-): Session {
+): Promise<Session> {
   const normalizedEntry = entryNumber.trim().toUpperCase();
   const accounts = getStoredAccounts();
-  const account = accounts[normalizedEntry];
+  let account = accounts[normalizedEntry];
+  let isCloudLogin = false;
 
+  // If no local account, check Firestore for cloud verification
   if (!account) {
-    throw new Error('No local account found for this Entry Number.');
+    const remoteAccount = await getRemoteAccount(normalizedEntry);
+    if (!remoteAccount || !remoteAccount.passwordHash) {
+      throw new Error('No account found for this Entry Number. Please register as a new user.');
+    }
+    // Verify password against cloud hash
+    const isValid = await verifyPassword(password, remoteAccount.passwordHash);
+    if (!isValid) {
+      throw new Error('Incorrect password');
+    }
+    // Create local account from cloud data
+    account = {
+      name: remoteAccount.name,
+      entryNumber: normalizedEntry,
+      password, // Store locally for future fast login
+      passwordHash: remoteAccount.passwordHash,
+      avatarUrl: remoteAccount.avatarUrl,
+      joinedAt: remoteAccount.joinedAt,
+      lastLogin: new Date().toISOString(),
+    };
+    isCloudLogin = true;
+  } else {
+    // Local account exists - verify password locally
+    if (account.password !== password) {
+      throw new Error('Incorrect password');
+    }
   }
 
-  if (account.password !== password) {
-    throw new Error('Incorrect password');
+  // Check remote profile for name consistency (if not cloud login)
+  if (!isCloudLogin) {
+    const remoteAccount = await getRemoteAccount(normalizedEntry);
+    if (remoteAccount && remoteAccount.name && remoteAccount.name.toLowerCase() !== account.name.toLowerCase()) {
+      // Update local name to match cloud
+      account = { ...account, name: remoteAccount.name };
+    }
   }
-
-  // Check remote profile for name consistency
-  const remoteAccount = getRemoteAccount(normalizedEntry);
-  // Note: remoteAccount is a promise, we can't easily check here synchronously
-  // The name consistency is already enforced during createSession
 
   const now = new Date().toISOString();
   const updatedAccount: StoredAccount = {
@@ -629,6 +757,43 @@ export function resetLocalAuth(): void {
   // Dispatch event to notify other components of session change
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('sparks:user-updated'));
+  }
+}
+
+/**
+ * Syncs local account to Firestore (cloud backup).
+ * Updates the users/<entryNumber> document with profile data and password hash.
+ * Uses Promise.race with timeout for offline safety.
+ */
+export async function syncAccountToCloud(
+  entryNumber: string,
+  account: StoredAccount
+): Promise<boolean> {
+  const normalizedEntry = entryNumber.trim().toUpperCase();
+  if (!normalizedEntry) return false;
+
+  try {
+    const userDoc = doc(db, 'users', normalizedEntry);
+    const userData = {
+      entryNumber: normalizedEntry,
+      name: account.name,
+      avatarUrl: account.avatarUrl,
+      coverUrl: account.coverUrl,
+      bio: account.bio,
+      passwordHash: account.passwordHash,
+      stats: { postsCount: 0, followersCount: 0, followingCount: 0 },
+      createdAt: account.joinedAt,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await Promise.race([
+      setDoc(userDoc, userData, { merge: true }),
+      new Promise<void>((resolve) => setTimeout(resolve, 2000)),
+    ]);
+    return true;
+  } catch (err) {
+    console.warn('syncAccountToCloud failed:', err);
+    return false;
   }
 }
 
