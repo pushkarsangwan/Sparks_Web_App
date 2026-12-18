@@ -56,6 +56,9 @@ export function CallDetail({ callId, session, onClose }: CallDetailProps) {
   const [myRequest, setMyRequest] = useState<JoinRequest | null>(null);
   const [requestError, setRequestError] = useState<string>("");
   const [isRequesting, setIsRequesting] = useState(false);
+  // Optimistic UI: track processing requests to prevent duplicate clicks
+  const [processingAccept, setProcessingAccept] = useState<Set<string>>(new Set());
+  const [processingIgnore, setProcessingIgnore] = useState<Set<string>>(new Set());
 
   const refresh = useCallback(() => {
     const found = loadCallById(callId);
@@ -139,13 +142,45 @@ export function CallDetail({ callId, session, onClose }: CallDetailProps) {
   };
 
   const handleAcceptRequest = (requestId: string) => {
+    // Optimistic UI: disable button immediately and remove from pending list
+    if (processingAccept.has(requestId)) return; // Already processing
+    setProcessingAccept(prev => new Set(prev).add(requestId));
+
+    // Optimistically update local state - filter out the request from pending
+    setRequests(prev => prev.filter(r => r.id !== requestId));
+
     updateJoinRequest(requestId, "accepted");
     refresh();
+
+    // Re-enable after a short delay
+    setTimeout(() => {
+      setProcessingAccept(prev => {
+        const next = new Set(prev);
+        next.delete(requestId);
+        return next;
+      });
+    }, 500);
   };
 
   const handleIgnoreRequest = (requestId: string) => {
+    // Optimistic UI: disable button immediately and remove from pending list
+    if (processingIgnore.has(requestId)) return; // Already processing
+    setProcessingIgnore(prev => new Set(prev).add(requestId));
+
+    // Optimistically update local state - filter out the request from pending
+    setRequests(prev => prev.filter(r => r.id !== requestId));
+
     updateJoinRequest(requestId, "ignored");
     refresh();
+
+    // Re-enable after a short delay
+    setTimeout(() => {
+      setProcessingIgnore(prev => {
+        const next = new Set(prev);
+        next.delete(requestId);
+        return next;
+      });
+    }, 500);
   };
 
   const handleMessageCreator = () => {
@@ -436,48 +471,54 @@ export function CallDetail({ callId, session, onClose }: CallDetailProps) {
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {pendingRequests.map((req) => (
-                      <div
-                        key={req.id}
-                        className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-[var(--surface)] border border-[var(--border)] px-3 py-2.5"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <Avatar name={req.requesterName} src={req.requesterAvatarUrl} size="xs" />
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-[var(--fg)] truncate">
-                              {req.requesterName}
-                            </p>
-                            <p className="text-[10px] font-mono text-[var(--fg-muted)] truncate">
-                              {req.requesterEntryNumber}
-                            </p>
+                    {pendingRequests.map((req) => {
+                        const isProcessingAccept = processingAccept.has(req.id);
+                        const isProcessingIgnore = processingIgnore.has(req.id);
+                        const isProcessing = isProcessingAccept || isProcessingIgnore;
+                        return (
+                          <div
+                            key={req.id}
+                            className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-[var(--surface)] border border-[var(--border)] px-3 py-2.5"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <Avatar name={req.requesterName} src={req.requesterAvatarUrl} size="xs" />
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-[var(--fg)] truncate">
+                                  {req.requesterName}
+                                </p>
+                                <p className="text-[10px] font-mono text-[var(--fg-muted)] truncate">
+                                  {req.requesterEntryNumber}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleAcceptRequest(req.id)}
+                                disabled={!canAcceptMore(call) || isProcessing}
+                                className="px-3 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed dark:bg-[#FCD34D] dark:text-[#991B1B] dark:hover:bg-[#FDE047] light:bg-[var(--error)] light:text-white light:hover:bg-[var(--error)]/90"
+                                title={canAcceptMore(call) ? "Accept request" : "Call is full"}
+                              >
+                                <span className="inline-flex items-center gap-1">
+                                  <Check className="w-3 h-3" />
+                                  {isProcessingAccept ? "Processing..." : "Accept"}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleIgnoreRequest(req.id)}
+                                disabled={isProcessing}
+                                className="px-3 py-1.5 rounded-full text-xs font-semibold bg-[var(--surface)] border border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:border-[var(--border-hover)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                              >
+                                <span className="inline-flex items-center gap-1">
+                                  <XCircle className="w-3 h-3" />
+                                  {isProcessingIgnore ? "Processing..." : "Ignore"}
+                                </span>
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleAcceptRequest(req.id)}
-                            disabled={!canAcceptMore(call)}
-                            className="px-3 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed dark:bg-[#FCD34D] dark:text-[#991B1B] dark:hover:bg-[#FDE047] light:bg-[var(--error)] light:text-white light:hover:bg-[var(--error)]/90"
-                            title={canAcceptMore(call) ? "Accept request" : "Call is full"}
-                          >
-                            <span className="inline-flex items-center gap-1">
-                              <Check className="w-3 h-3" />
-                              Accept
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleIgnoreRequest(req.id)}
-                            className="px-3 py-1.5 rounded-full text-xs font-semibold bg-[var(--surface)] border border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)] hover:border-[var(--border-hover)] transition-colors cursor-pointer"
-                          >
-                            <span className="inline-flex items-center gap-1">
-                              <XCircle className="w-3 h-3" />
-                              Ignore
-                            </span>
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                        );
+                      })}
                   </div>
                 )}
               </div>

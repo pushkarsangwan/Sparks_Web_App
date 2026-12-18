@@ -24,7 +24,8 @@ export default function NotificationsPage() {
   const router = useRouter();
   const [session, setSession] = useState<Session | null>(null);
   const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [processingRequests, setProcessingRequests] = useState<Set<string>>(new Set());
+  const [processingAccept, setProcessingAccept] = useState<Set<string>>(new Set());
+  const [processingIgnore, setProcessingIgnore] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     const s = getSession();
@@ -99,9 +100,10 @@ export default function NotificationsPage() {
         return;
       }
 
-      // Optimistic UI: immediately remove notification and disable buttons
+      // Optimistic UI: disable button immediately
       const requestId = notification.requestId;
-      setProcessingRequests(prev => new Set(prev).add(requestId));
+      if (processingAccept.has(requestId)) return; // Already processing
+      setProcessingAccept(prev => new Set(prev).add(requestId));
 
       // Optimistically remove the notification
       setNotifications(prev => prev.filter(n => n.id !== notification.id));
@@ -112,7 +114,7 @@ export default function NotificationsPage() {
       // Refresh after a short delay to sync with storage
       setTimeout(() => {
         setNotifications(loadNotifications());
-        setProcessingRequests(prev => {
+        setProcessingAccept(prev => {
           const next = new Set(prev);
           next.delete(requestId);
           return next;
@@ -127,9 +129,10 @@ export default function NotificationsPage() {
       e.stopPropagation();
       if (!notification.requestId || !notification.callId) return;
 
-      // Optimistic UI: immediately remove notification and disable buttons
+      // Optimistic UI: disable button immediately
       const requestId = notification.requestId;
-      setProcessingRequests(prev => new Set(prev).add(requestId));
+      if (processingIgnore.has(requestId)) return; // Already processing
+      setProcessingIgnore(prev => new Set(prev).add(requestId));
 
       // Optimistically remove the notification
       setNotifications(prev => prev.filter(n => n.id !== notification.id));
@@ -140,7 +143,7 @@ export default function NotificationsPage() {
       // Refresh after a short delay to sync with storage
       setTimeout(() => {
         setNotifications(loadNotifications());
-        setProcessingRequests(prev => {
+        setProcessingIgnore(prev => {
           const next = new Set(prev);
           next.delete(requestId);
           return next;
@@ -337,7 +340,8 @@ export default function NotificationsPage() {
                     <button
                       type="button"
                       onClick={(e) => handleAcceptRequest(notification, e)}
-                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-[var(--success)] hover:bg-[var(--success)]/90 transition-colors cursor-pointer"
+                      disabled={processingAccept.has(notification.requestId)}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-[var(--success)] hover:bg-[var(--success)]/90 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       aria-label="Accept join request"
                     >
                       <Check className="w-3.5 h-3.5" />
@@ -345,7 +349,8 @@ export default function NotificationsPage() {
                     <button
                       type="button"
                       onClick={(e) => handleIgnoreRequest(notification, e)}
-                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--fg-muted)] hover:text-[var(--error)] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--error)]/40 transition-colors cursor-pointer"
+                      disabled={processingIgnore.has(notification.requestId)}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--fg-muted)] hover:text-[var(--error)] bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--error)]/40 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       aria-label="Ignore join request"
                     >
                       <X className="w-3.5 h-3.5" />

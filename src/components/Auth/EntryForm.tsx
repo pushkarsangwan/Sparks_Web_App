@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowRight, CheckCircle, AlertCircle, Loader2 } from "lucide-react";
 import {
@@ -17,6 +17,7 @@ import {
   validateEntryForm,
   validatePasswordRules,
   validateEntryNumberStrict,
+  checkRemoteEntryExists,
 } from "@/lib/auth";
 import { PasswordInput } from "./PasswordInput";
 import { PasswordSetup } from "./PasswordSetup";
@@ -45,30 +46,43 @@ export function EntryForm() {
   const [hasInteracted, setHasInteracted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [statusNotice, setStatusNotice] = useState("");
-
-  // Cloud verification state
   const [entryCheckStatus, setEntryCheckStatus] = useState<"idle" | "checking" | "available" | "registered">("idle");
   const entryCheckTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    const active = getSession();
-    if (active) {
-      router.replace("/home");
+  // Cloud check for entry number existence (cross-device detection)
+  const checkEntryNumberCloud = useCallback(async (entryNumber: string) => {
+    const normalized = entryNumber.trim().toUpperCase();
+    if (!normalized || normalized.length !== 11) {
+      setEntryCheckStatus("idle");
       return;
     }
 
-    const returning = getReturningAccount();
-    if (returning) {
-      setReturningAccount(returning);
-      setMode("returning");
-      setFormData({
-        name: returning.name,
-        entryNumber: returning.entryNumber,
-        password: "",
-      });
+    // Clear any existing timeout
+    if (entryCheckTimeoutRef.current) {
+      clearTimeout(entryCheckTimeoutRef.current);
     }
-    setCheckingSession(false);
-  }, [router]);
+
+    setEntryCheckStatus("checking");
+
+    // Debounce the cloud check
+    entryCheckTimeoutRef.current = setTimeout(async () => {
+      try {
+        const exists = await checkRemoteEntryExists(normalized);
+        if (exists) {
+          setEntryCheckStatus("registered");
+          // Check if there's a local account for this entry
+          const localAccount = getStoredAccount(normalized);
+          if (!localAccount) {
+            setStatusNotice("This Entry Number is registered on another device. Switch to Returning User tab to sign in.");
+          }
+        } else {
+          setEntryCheckStatus("available");
+        }
+      } catch {
+        setEntryCheckStatus("idle");
+      }
+    }, 300);
+  }, []);
 
   const switchToFirstTime = () => {
     setMode("first-time");
@@ -76,8 +90,8 @@ export function EntryForm() {
     setErrors({ name: "", entryNumber: "", password: "", submit: "" });
     setDuplicateEntry(null);
     setHasInteracted(false);
-    setStatusNotice("");
     setEntryCheckStatus("idle");
+    setStatusNotice("");
   };
 
   const switchToReturningFor = (entryNumber: string) => {
@@ -109,41 +123,6 @@ export function EntryForm() {
     setEntryCheckStatus("idle");
   };
 
-  // Debounced cloud check for entry number
-  const checkEntryNumberCloud = (entryNumber: string) => {
-    if (entryCheckTimeoutRef.current) {
-      clearTimeout(entryCheckTimeoutRef.current);
-    }
-
-    const normalized = entryNumber.trim().toUpperCase();
-    if (normalized.length !== 11) {
-      setEntryCheckStatus("idle");
-      return;
-    }
-
-    // Validate format first
-    const validation = validateEntryNumberStrict(normalized);
-    if (!validation.isValid) {
-      setEntryCheckStatus("idle");
-      return;
-    }
-
-    setEntryCheckStatus("checking");
-
-    entryCheckTimeoutRef.current = setTimeout(async () => {
-      try {
-        const remoteAcc = await getRemoteAccount(normalized);
-        if (remoteAcc) {
-          setEntryCheckStatus("registered");
-        } else {
-          setEntryCheckStatus("available");
-        }
-      } catch {
-        setEntryCheckStatus("idle");
-      }
-    }, 300);
-  };
-
   const handleFieldChange = (
     field: "name" | "entryNumber" | "password",
     value: string
@@ -164,7 +143,8 @@ export function EntryForm() {
         checkEntryNumberCloud(nextData.entryNumber);
       }
 
-      if (hasInteracted) {
+      // Validate entry number on every field change
+      if (field === "entryNumber") {
         const validation = validateEntryForm(
           nextData.name,
           nextData.entryNumber,
@@ -172,45 +152,12 @@ export function EntryForm() {
           { requireName: true, requirePassword: true }
         );
 
-        // Check for remote account name mismatch or existing account
-        let entryNumberError = existing
-          ? `Entry number ${normalizedEntry} is already registered. Use a different entry number.`
-          : validation.fieldErrors.entryNumber;
-
-        if (normalizedEntry && normalizedEntry.length === 11 && !existing) {
-          // Check remote account for name consistency and existing registration
-          getRemoteAccount(normalizedEntry).then((remoteAcc) => {
-            if (remoteAcc) {
-              if (remoteAcc.name && remoteAcc.name.toLowerCase() !== nextData.name.trim().toLowerCase()) {
-                setErrors((prev) => ({
-                  ...prev,
-                  name: `This entry number is registered as "${remoteAcc.name}" on another device. Please use the same name.`,
-                  entryNumber: `Entry number ${normalizedEntry} is registered with a different name.`,
-                }));
-              } else {
-                // Entry exists remotely with same name - this is a returning user
-                setErrors((prev) => ({
-                  ...prev,
-                  entryNumber: `Entry number ${normalizedEntry} is already registered. Please sign in as a returning user.`,
-                }));
-                setDuplicateEntry(normalizedEntry);
-              }
-            }
-          });
-        }
-
         setErrors({
           name: validation.fieldErrors.name,
-          entryNumber: entryNumberError,
+          entryNumber: validation.fieldErrors.entryNumber,
           password: validation.fieldErrors.password,
           submit: "",
         });
-      } else if (existing && field === "entryNumber") {
-        setErrors((prev) => ({
-          ...prev,
-          entryNumber: `Entry number ${normalizedEntry} is already registered. Use a different entry number.`,
-          submit: "",
-        }));
       } else {
         setErrors((prev) => ({
           ...prev,
@@ -255,7 +202,9 @@ export function EntryForm() {
         router.push("/home");
       } catch (err) {
         const msg =
-          err instanceof Error ? err.message : "Incorrect password";
+          err instanceof Error
+            ? err.message
+            : "Incorrect password";
         setErrors((prev) => ({
           ...prev,
           password: msg,
@@ -422,159 +371,168 @@ export function EntryForm() {
         </button>
       </div>
 
-      {mode === "returning" && returningAccount && (
-        <div className="mb-4 text-center">
-          <p className="text-sm font-semibold text-[#F5BA42]">
-            Welcome back, {returningAccount.name}
-          </p>
-          <p className="text-xs text-[var(--fg-muted)] mt-0.5">
-            Enter your password to restore your session
-          </p>
-        </div>
-      )}
-
       {statusNotice && (
         <p className="text-xs text-[var(--accent-secondary)] text-center mb-3">{statusNotice}</p>
       )}
 
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         {mode === "first-time" && (
-          <div>
-            <label htmlFor="entry-name" className="sr-only">
-              Name
-            </label>
-            <input
-              id="entry-name"
-              type="text"
-              name="name"
-              placeholder="< name here >"
-              value={formData.name}
-              onChange={(e) => handleFieldChange("name", e.target.value)}
-              maxLength={40}
+          <>
+            <div>
+              <label htmlFor="entry-name" className="sr-only">
+                Name
+              </label>
+              <input
+                id="entry-name"
+                type="text"
+                name="name"
+                placeholder="< name here >"
+                value={formData.name}
+                onChange={(e) => handleFieldChange("name", e.target.value)}
+                maxLength={40}
+                disabled={isSubmitting}
+                autoComplete="name"
+                className={`w-full px-4 py-3 rounded-[10px] bg-[var(--surface)] border text-[15px] text-[var(--fg)] placeholder-[var(--fg-muted)] focus:outline-none focus:ring-2 transition-all duration-150 ${
+                  errors.name
+                    ? "border-[var(--error)] focus:border-[var(--error)] focus:ring-[var(--error)]/25"
+                    : "border-[var(--border-hover)] focus:border-[var(--spark-gold)] focus:ring-[var(--spark-gold)]/25"
+                }`}
+              />
+              {errors.name && (
+                <p className="text-[var(--error)] text-xs mt-1.5 pl-1" role="alert">
+                  {errors.name}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="entry-number" className="sr-only">
+                Entry Number
+              </label>
+              <div className="relative">
+                <input
+                  id="entry-number"
+                  type="text"
+                  name="entryNumber"
+                  placeholder="< Entry Number here >"
+                  value={formData.entryNumber}
+                  onChange={(e) => handleFieldChange("entryNumber", e.target.value)}
+                  maxLength={11}
+                  disabled={isSubmitting}
+                  autoComplete="username"
+                  className={`w-full px-4 py-3 rounded-[10px] bg-[var(--surface)] border text-[15px] text-[var(--fg)] placeholder-[var(--fg-muted)] focus:outline-none focus:ring-2 transition-all duration-150 pr-12 ${
+                    formData.entryNumber ? "font-mono uppercase" : ""
+                  } ${
+                    errors.entryNumber
+                      ? "border-[var(--error)] focus:border-[var(--error)] focus:ring-[var(--error)]/25"
+                      : "border-[var(--border-hover)] focus:border-[var(--spark-gold)] focus:ring-[var(--spark-gold)]/25"
+                  }`}
+                />
+                {mode === "first-time" && formData.entryNumber && (
+                  <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                    {getEntryCheckIcon()}
+                    <span className={`text-xs ${getEntryCheckColor()}`}>
+                      {getEntryCheckLabel()}
+                    </span>
+                  </div>
+                )}
+                {errors.entryNumber && (
+                  <p className="text-[var(--error)] text-xs mt-1.5 pl-1" role="alert">
+                    {errors.entryNumber}
+                  </p>
+                )}
+                {duplicateEntry && getStoredAccount(duplicateEntry) && (
+                  <button
+                    type="button"
+                    onClick={() => switchToReturningFor(duplicateEntry)}
+                    className="mt-1.5 pl-1 text-xs text-[var(--spark-text)] hover:underline cursor-pointer"
+                  >
+                    Sign in as returning user ({duplicateEntry}) →
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <PasswordSetup
+              value={formData.password}
+              onChange={(val) => handleFieldChange("password", val)}
               disabled={isSubmitting}
-              autoComplete="name"
-              className={`w-full px-4 py-3 rounded-[10px] bg-[var(--surface)] border text-[15px] text-[var(--fg)] placeholder-[var(--fg-muted)] focus:outline-none focus:ring-2 transition-all duration-150 ${
-                errors.name
-                  ? "border-[var(--error)] focus:border-[var(--error)] focus:ring-[var(--error)]/25"
-                  : "border-[var(--border-hover)] focus:border-[var(--spark-gold)] focus:ring-[var(--spark-gold)]/25"
-              }`}
+              error={errors.password}
             />
-            {errors.name && (
-              <p className="text-[var(--error)] text-xs mt-1.5 pl-1" role="alert">
-                {errors.name}
+
+            {errors.submit && (
+              <p className="text-[var(--error)] text-xs text-center pt-0.5" role="alert">
+                {errors.submit}
               </p>
             )}
-          </div>
-        )}
 
-        <div>
-          <label htmlFor="entry-number" className="sr-only">
-            Entry Number
-          </label>
-          <div className="relative">
-            <input
-              id="entry-number"
-              type="text"
-              name="entryNumber"
-              placeholder="< Entry Number here >"
-              value={formData.entryNumber}
-              onChange={(e) => handleFieldChange("entryNumber", e.target.value)}
-              maxLength={11}
-              disabled={isSubmitting || mode === "returning"}
-              readOnly={mode === "returning"}
-              autoComplete="username"
-              className={`w-full px-4 py-3 rounded-[10px] bg-[var(--surface)] border text-[15px] text-[var(--fg)] placeholder-[var(--fg-muted)] focus:outline-none focus:ring-2 transition-all duration-150 pr-12 ${
-                formData.entryNumber ? "font-mono uppercase" : ""
-              } ${mode === "returning" ? "opacity-80 cursor-default" : ""} ${
-                errors.entryNumber
-                  ? "border-[var(--error)] focus:border-[var(--error)] focus:ring-[var(--error)]/25"
-                  : "border-[var(--border-hover)] focus:border-[var(--spark-gold)] focus:ring-[var(--spark-gold)]/25"
-              }`}
-            />
-            {mode === "first-time" && formData.entryNumber && (
-              <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
-                {getEntryCheckIcon()}
-                <span className={`text-xs ${getEntryCheckColor()}`}>
-                  {getEntryCheckLabel()}
-                </span>
-              </div>
-            )}
-          </div>
-          {errors.entryNumber && (
-            <p className="text-[var(--error)] text-xs mt-1.5 pl-1" role="alert">
-              {errors.entryNumber}
-            </p>
-          )}
-          {duplicateEntry && getStoredAccount(duplicateEntry) && (
             <button
-              type="button"
-              onClick={() => switchToReturningFor(duplicateEntry)}
-              className="mt-1.5 pl-1 text-xs text-[var(--spark-text)] hover:underline cursor-pointer"
+              type="submit"
+              disabled={isButtonDisabled}
+              className={`w-full py-3 px-5 rounded-[10px] font-semibold text-[15px] flex items-center justify-center gap-2 transition-all duration-150 ${
+                isButtonDisabled
+                  ? "bg-[#FCD34D]/45 text-[#991B1B]/60 cursor-not-allowed"
+                  : "bg-[#FCD34D] hover:bg-[#FDE047] active:scale-[0.99] text-[#991B1B] shadow-[0_6px_22px_rgba(252,211,77,0.22)] cursor-pointer"
+              }`}
             >
-              Sign in as returning user ({duplicateEntry}) →
+              <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+              <span>{isSubmitting ? "Entering..." : "Enter Sparks"}</span>
             </button>
-          )}
-        </div>
-
-        {mode === "first-time" ? (
-          <PasswordSetup
-            value={formData.password}
-            onChange={(val) => handleFieldChange("password", val)}
-            disabled={isSubmitting}
-            error={errors.password}
-          />
-        ) : (
-          <PasswordInput
-            value={formData.password}
-            onChange={(val) => handleFieldChange("password", val)}
-            disabled={isSubmitting}
-            error={errors.password}
-            autoFocus
-          />
+          </>
         )}
-
-        {errors.submit && (
-          <p className="text-[var(--error)] text-xs text-center pt-0.5" role="alert">
-            {errors.submit}
-          </p>
-        )}
-
-        <button
-          type="submit"
-          disabled={isButtonDisabled}
-          className={`w-full py-3 px-5 rounded-[10px] font-semibold text-[15px] flex items-center justify-center gap-2 transition-all duration-150 ${
-            isButtonDisabled
-              ? "bg-[#FCD34D]/45 text-[#991B1B]/60 cursor-not-allowed"
-              : "bg-[#FCD34D] hover:bg-[#FDE047] active:scale-[0.99] text-[#991B1B] shadow-[0_6px_22px_rgba(252,211,77,0.22)] cursor-pointer"
-          }`}
-        >
-          <ArrowRight className="w-4 h-4 stroke-[2.5]" />
-          <span>{isSubmitting ? "Entering..." : "Enter Sparks"}</span>
-        </button>
 
         {mode === "returning" ? (
-          <div className="flex items-center justify-between pt-1 text-xs text-[var(--fg-muted)]">
+          <>
+            <PasswordInput
+              value={formData.password}
+              onChange={(val) => handleFieldChange("password", val)}
+              disabled={isSubmitting}
+              error={errors.password}
+              autoFocus
+            />
+
+            {errors.submit && (
+              <p className="text-[var(--error)] text-xs text-center pt-0.5" role="alert">
+                {errors.submit}
+              </p>
+            )}
+
             <button
-              type="button"
-              onClick={switchToFirstTime}
-              className="hover:text-[var(--fg)] transition-colors cursor-pointer"
+              type="submit"
+              disabled={isButtonDisabled}
+              className={`w-full py-3 px-5 rounded-[10px] font-semibold text-[15px] flex items-center justify-center gap-2 transition-all duration-150 ${
+                isButtonDisabled
+                  ? "bg-[#FCD34D]/45 text-[#991B1B]/60 cursor-not-allowed"
+                  : "bg-[#FCD34D] hover:bg-[#FDE047] active:scale-[0.99] text-[#991B1B] shadow-[0_6px_22px_rgba(252,211,77,0.22)] cursor-pointer"
+              }`}
             >
-              Use different Entry Number
+              <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+              <span>{isSubmitting ? "Entering..." : "Enter Sparks"}</span>
             </button>
-            <button
-              type="button"
-              onClick={handleForgotPassword}
-              className="hover:text-[#F5BA42] transition-colors cursor-pointer"
-            >
-              Forgot Password?
-            </button>
-          </div>
+
+            <div className="flex items-center justify-between pt-1 text-xs text-[var(--fg-muted)]">
+              <button
+                type="button"
+                onClick={switchToFirstTime}
+                className="hover:text-[var(--fg)] transition-colors cursor-pointer"
+              >
+                Use different Entry Number
+              </button>
+              <button
+                type="button"
+                onClick={handleForgotPassword}
+                className="hover:text-[#F5BA42] transition-colors cursor-pointer"
+              >
+                Forgot Password?
+              </button>
+            </div>
+          </>
         ) : returningAccount ? (
           <div className="text-center pt-1">
             <button
               type="button"
               onClick={() => switchToReturningFor(returningAccount.entryNumber)}
-              className="text-xs text-[var(--fg-muted)] hover:text-[var(--spark-text)] transition-colors cursor-pointer"
+              className="text-xs text-[var(--spark-text)] hover:text-[var(--spark-text)] transition-colors cursor-pointer"
             >
               Returning user ({returningAccount.entryNumber})? Sign in
             </button>

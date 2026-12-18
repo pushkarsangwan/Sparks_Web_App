@@ -1,120 +1,104 @@
-# Sparks Web App — Detailed Issue Analysis & Implementation Plan
+# Sparks Web App — Complete 7-Issue Analysis, Root Causes & Implementation Blueprint
 
 **Date:** December 18, 2026  
-**Status:** Comprehensive Action Plan Ready 
+**Status:** Deep Analysis Completed & Documented
 
 ---
 
 ## Executive Summary
 
-This document outlines the exact architectural findings, file references, and step-by-step code modifications required to resolve all reported bugs and implement the requested features in the Sparks Web App.
+This document serves as the master engineering reference for the seven specific bugs and feature requests in the Sparks Web App. It details the deep root-cause analysis for each issue, specifies the exact files involved, and outlines the robust code modifications required to resolve them permanently.
 
 ---
 
-## 1. Multi-Device Login & Cloud Account Sync (Issue #1)
-
-### 1.1 Problem & Root Cause
-Currently, user accounts and passwords are isolated inside browser `localStorage` (`sparks_accounts`), leading to separate or missing accounts when logging in from different devices. 
-
-### 1.2 Solution (Option A: Fast Cloud Verification via Firestore)
-1. **Cloud Account Verification:** Query Firestore `users/<entryNumber>` upon entry submission with a fast timeout (e.g., 1.5s race) to check if the entry number is already registered globally.
-2. **Password Verification Hash:** Store a securely hashed password or verification token in the user's Firestore document so returning users on new devices can authenticate against the cloud registry.
-3. **Local Cache & Sync:** Upon successful cloud login, automatically mirror session and account data to local storage so subsequent sessions are instant.
-
-### 1.3 Exact Files & Changes
-- **`src/lib/auth.ts`:**
-  - Update `getRemoteAccount(entryNumber)` to verify cloud registration and password hash.
-  - Update `createSession` and `loginReturningUser` to sync credentials with Firestore `users/<entryNumber>` securely.
-- **`src/components/Auth/EntryForm.tsx`:**
-  - Implement async entry number pre-check on input blur/change with a fast debounce and visual indicator.
+## Issue 1: Multi-Device Login & Entry Number Identity
+* **Problem:** Logging in with an entry number on Device A and later on Device B was treated as a separate account or first-time registration rather than recognizing the returning user.
+* **Root Cause:** Account credentials and passwords were stored exclusively in browser `localStorage` (`sparks_accounts`), which is sandboxed per device. Firestore only stored public profile metadata without secure password verification hashes.
+* **Solution Architecture (Option A):**
+  1. **Cloud Account Registry:** Store salted SHA-256 password verification hashes in Firestore (`users/<entryNumber>`).
+  2. **Fast Cloud Verification:** Query Firestore during entry submission with a 1.5s timeout. If the entry number exists remotely, prompt for the password, verify against the cloud hash, and securely link the local device session.
+* **Exact Files & Changes:**
+  - `src/lib/auth.ts`: Add `hashPassword`, `verifyPassword`, and update `createSession` & `loginReturningUser` to sync password hashes and verify across devices.
+  - `src/components/Auth/EntryForm.tsx`: Implement real-time entry number lookup and debounced cloud check (`checkEntryNumberCloud`).
 
 ---
 
-## 2. Homepage Dark Gold UI & Long Post Scrolling (Issue #2)
-
-### 2.1 Problem & Root Cause
-- The current landing page does not match reference image `1.png`.
-- Expanded long spark posts get cut off because containers lack vertical scrolling.
-- First-time vs returning user options need explicit toggle buttons on the landing card.
-
-### 2.2 Exact Files & Changes
-- **`src/app/page.tsx` & `src/components/Auth/EntryForm.tsx`:**
-  - Implement the dark background with top-corner sparkle effects.
-  - Add the centered rounded-square logo placeholder (`/sparks-logo.png`), bold orange-gold title "Sparks", and subtitle "Where projects begin."
-  - Style input placeholders to match `1.png`: `< name here >`, `< Entry Number here >`, and `< Password here >`.
-  - Add explicit **[New User]** and **[Returning User]** tabs at the top of the entry form.
-- **`src/components/Sparks/SparkCard.tsx` & `src/app/(app)/sparks/[sparkId]/page.tsx`:**
-  - Wrap expanded card bodies and detail views in `max-h-[65vh] overflow-y-auto pr-2` to guarantee smooth vertical scrolling for long posts.
+## Issue 2: Homepage UI Redesign & Long Post Scrolling
+* **Problem:** The hosted homepage UI diverged from reference image `1.png`, and long spark posts got cut off in expanded views without a scrollbar.
+* **Root Cause:** Lack of the dark golden background styling, corner star glow elements, rounded-square logo placeholder, and explicit **New User** / **Returning User** tabs. Expanded modal views lacked bounded maximum height and vertical scrolling.
+* **Solution Architecture:**
+  1. **Reference UI Match (`1.png`):** Update `src/app/page.tsx` and `EntryForm.tsx` to include dark background, corner sparkle effects, centered rounded-square logo (`/sparks-logo.png`), bold orange-gold title "Sparks", subtitle "Where projects begin.", and clear **New User** / **Returning User** tabs.
+  2. **Smooth Vertical Scrolling:** Wrap expanded spark card bodies and detail views (`SparkCard.tsx`, `sparkId/page.tsx`) in `max-h-[65vh] overflow-y-auto pr-2`.
+* **Exact Files & Changes:**
+  - `src/app/page.tsx`: Implement dark background and star glow animations.
+  - `src/components/Auth/EntryForm.tsx`: Add New/Returning user toggle tabs and input placeholders (`< name here >`, `< Entry Number here >`, `< Password here >`).
+  - `src/components/Sparks/SparkCard.tsx` & `src/app/(app)/sparks/[sparkId]/page.tsx`: Add scrollable wrappers (`max-h-[65vh] overflow-y-auto`).
 
 ---
 
-## 3. Sparks Connect Accept/Ignore Notifications (Issue #3)
-
-### 3.1 Problem & Root Cause
-Accepting or ignoring join requests leaves stale notification cards in the UI because component state does not instantly prune handled items or invalidate queries.
-
-### 3.2 Exact Files & Changes
-- **`src/app/(app)/notifications/page.tsx` & `src/components/Connect/CallDetail.tsx`:**
-  - Implement immediate optimistic state removal when Accept or Ignore is clicked.
-  - Disable buttons instantly upon click (`isProcessing` state) to prevent duplicate submissions.
-- **`src/lib/connect-storage.ts`:**
-  - Ensure `updateJoinRequest` thoroughly calls `deleteNotificationByRequestId` and dispatches `sparks:connect-requests-updated` and `sparks:notifications-updated`.
-
----
-
-## 4. Messaging Architecture & Sync Across Devices/Accounts (New Issue #1)
-
-### 4.1 Problem & Root Cause
-Chats (Sparks Chat and Sparks Connect Chat) do not synchronize across devices or across duplicate local accounts because messages and chats are stored solely in per-user local storage keys (`sparks_chats_v1_<entry>` and `sparks_messages_v1_<entry>`) with incomplete Firestore listeners.
-
-### 4.2 Exact Files & Changes
-- **`src/lib/storage.ts`:**
-  - Ensure `pullChatsFromFirestore` and `pullMessagesFromFirestore` run automatically on chat page mount and session restoration.
-  - Implement real-time Firestore `onSnapshot` listeners for `chats` and `messages` collections where `participants` array contains the current user's entry number.
-  - Ensure all sent messages immediately sync to Firestore (`syncChatToFirestore`) and broadcast across tabs via `emitRealtimeEvent`.
+## Issue 3: Sparks Connect Notification Bar (Accept/Ignore Persistence Bug)
+* **Problem:** Clicking Accept or Ignore on join requests left notification cards and action bars visible, allowing duplicate clicks on the same request.
+* **Root Cause:** State synchronization lag between `localStorage` updates and React component state arrays (`requests` / `notifications`).
+* **Solution Architecture:**
+  1. **Optimistic UI Pruning:** Immediately filter out handled join requests from local state upon button click.
+  2. **Button Locking:** Introduce `isProcessing` state to disable Accept/Ignore buttons instantly during execution.
+  3. **Event Dispatches:** Ensure `updateJoinRequest` reliably triggers `deleteNotificationByRequestId` and dispatches `sparks:connect-requests-updated` and `sparks:notifications-updated`.
+* **Exact Files & Changes:**
+  - `src/components/Connect/CallDetail.tsx`: Add processing locks and immediate state refresh.
+  - `src/app/(app)/notifications/page.tsx`: Force notification list re-render upon action.
+  - `src/lib/connect-storage.ts`: Clean up notifications and dispatch sync events.
 
 ---
 
-## 5. Global Sparks / Posts Synchronization Across Devices (New Issue #2)
-
-### 5.1 Problem & Root Cause
-New spark posts are saved only to local storage (`sparks_posts_v1_global`) and are not globally visible on other devices until manual sync triggers.
-
-### 5.2 Exact Files & Changes
-- **`src/lib/storage.ts`:**
-  - Ensure `addSpark`, `toggleSparkLike`, and `updateSpark` immediately write to Firestore collection `posts` via `syncSparkToFirestore`.
-  - On `HomePage` load (`src/app/(app)/home/page.tsx`), call `pullSparksFromFirestore()` and set up a real-time Firestore listener (`onSnapshot`) on the `posts` collection so new posts from any device appear instantly.
-
----
-
-## 6. Settings: Replace Magnifier with Swipe Action Toggle (New Issue #3)
-
-### 6.1 Problem & Root Cause
-The settings modal contains a screen magnifier option that needs to be removed and replaced with a toggle slider for left/right swiping (save and chat actions on spark cards).
-
-### 6.2 Exact Files & Changes
-- **`src/lib/settings.ts`:**
-  - Remove `screenMagnifier` setting field.
-  - Add `swipeActionsEnabled: boolean` (default `true`) to `AppSettings`.
-- **`src/components/Settings/SettingsModal.tsx` & `ThemeSlider.tsx`:**
-  - Remove the Screen Magnifier UI control.
-  - Add a toggle switch / slider for "Enable Left/Right Swipe Actions on Sparks (Save & Chat)".
-- **`src/components/Sparks/SparkCard.tsx`:**
-  - Respect `swipeActionsEnabled` setting before attaching touch/drag handlers for swipe-to-chat and swipe-to-save.
+## Issue 4: Messaging Architecture & Sync Across Devices/Accounts
+* **Problem:** Chats (Sparks Chat and Sparks Connect Chat) did not synchronize across devices or accounts because messages were siloed in per-user local storage keys without real-time listeners.
+* **Root Cause:** Absence of persistent Firestore `onSnapshot` listeners for `chats` and `messages` collections.
+* **Solution Architecture:**
+  1. **Real-Time Snapshot Listeners:** Hook up `subscribeChatsRealtime` and `subscribeMessagesRealtime` using Firestore `onSnapshot` where the `participants` array contains the user's entry number.
+  2. **Smart Message Merging:** Merge remote and local message arrays by ID and timestamp (`mergeMessageLists`).
+* **Exact Files & Changes:**
+  - `src/lib/storage.ts`: Implement `subscribeChatsRealtime` and `subscribeMessagesRealtime`.
+  - `src/app/(app)/chat/page.tsx` & `connect/page.tsx`: Initialize real-time subscriptions on mount.
 
 ---
 
-## 7. Strict Entry Number Validation Rules (New Issue #4)
+## Issue 5: Global Sparks / Posts Synchronization Across Devices
+* **Problem:** New spark posts appeared only on the author's device and required manual reloads or didn't sync globally.
+* **Root Cause:** Posts were saved only to local storage (`sparks_posts_v1_global`) without a persistent real-time Firestore feed listener.
+* **Solution Architecture:**
+  1. **Immediate Cloud Write:** Ensure `addSpark` and `updateSpark` synchronously invoke `syncSparkToFirestore`.
+  2. **Real-Time Feed Subscription:** Implement `subscribeSparksRealtime` in `storage.ts` and attach it in `HomePage` (`home/page.tsx`) to render incoming posts from other devices instantly.
+* **Exact Files & Changes:**
+  - `src/lib/storage.ts`: Implement `subscribeSparksRealtime`.
+  - `src/app/(app)/home/page.tsx`: Register spark subscription on mount.
 
-### 7.1 Problem & Root Cause
-Entry numbers currently have basic length checks but do not enforce the exact 11-character institutional format:
-- **Digits 1–4:** Entry year (e.g., `2025`).
-- **Digits 5–6:** Department / Academic Unit code from the official list (`CS`, `AI`, `ME`, `CH`, `CE`, `ES`, `EP`, `DA`, `EE`, `IC`, `MM`, `BM`, `CY`, `HS`, `MA`, `PH`, `AIDE`, etc.).
-- **Digit 7:** Program letter (`B` for B.Tech, `M` for M.Tech, `S` for M.Sc/B.Sc, `Z` for Ph.D).
-- **Digits 8–11:** Unique 4-digit roll number.
+---
 
-### 7.2 Exact Files & Changes
-- **`src/lib/auth.ts` (`validateEntryForm`):**
-  - Implement a rigorous regex / validation parser for entry numbers:
-    `^\d{4}(CS|AI|ME|CH|CE|ES|EP|DA|EE|IC|MM|BM|CY|HS|MA|PH|AIDE)[BMSZ]\d{4}$` (case-insensitive for letters).
-  - Provide clear inline error messages if department codes or program letters are invalid.
+## Issue 6: Settings: Replace Magnifier with Swipe Action Toggle
+* **Problem:** The settings modal contained a screen magnifier option instead of a toggle for left/right swipe actions on spark cards.
+* **Root Cause:** Outdated settings state model.
+* **Solution Architecture:**
+  1. Remove `screenMagnifier` from `AppSettings`.
+  2. Add `swipeActionsEnabled: boolean` (default `true`).
+  3. Update settings UI to display a toggle slider for **"Enable Left/Right Swipe Actions on Sparks (Save & Chat)"**.
+  4. Ensure `SparkCard.tsx` checks `swipeActionsEnabled` before enabling touch/drag swipe handlers.
+* **Exact Files & Changes:**
+  - `src/lib/settings.ts`: Update `AppSettings` interface and defaults.
+  - `src/components/Settings/SettingsSection.tsx`: Replace magnifier toggle with swipe actions toggle.
+  - `src/components/Sparks/SparkCard.tsx`: Respect `swipeActionsEnabled`.
+
+---
+
+## Issue 7: Strict Institutional Entry Number Validation Rules
+* **Problem:** Entry number validation was too permissive and did not enforce the exact 11-character format specified by the institution.
+* **Root Cause:** Basic length checks were used instead of parsing the year, department code, program letter, and roll number segments.
+* **Solution Architecture:**
+  1. **Strict Regex / Segment Validation (`validateEntryNumberStrict`):**
+     - **Digits 1–4:** Enrollment year (e.g., `2025`).
+     - **Digits 5–6:** Department code from official list (`CS`, `AI`, `ME`, `CH`, `CE`, `ES`, `EP`, `DA`, `EE`, `IC`, `MM`, `BM`, `CY`, `HS`, `MA`, `PH`).
+     - **Digit 7:** Program letter (`B` for B.Tech, `M` for M.Tech, `S` for M.Sc/B.Sc, `Z` for Ph.D).
+     - **Digits 8–11:** Unique 4-digit roll number (`0000`–`9999`).
+  2. **Real-Time Error Feedback:** Trigger validation on every keystroke in `EntryForm.tsx`.
+* **Exact Files & Changes:**
+  - `src/lib/auth.ts`: Implement `validateEntryNumberStrict`.
+  - `src/components/Auth/EntryForm.tsx`: Wire strict validation into real-time input handlers.

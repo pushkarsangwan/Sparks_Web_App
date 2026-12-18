@@ -239,7 +239,7 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
   return computedHash === hash;
 }
 
-async function checkRemoteEntryExists(entryNumber: string): Promise<boolean> {
+export async function checkRemoteEntryExists(entryNumber: string): Promise<boolean> {
   try {
     const userRef = doc(db, 'users', entryNumber);
     const snap = await Promise.race([
