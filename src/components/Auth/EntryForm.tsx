@@ -49,6 +49,22 @@ export function EntryForm() {
   const [entryCheckStatus, setEntryCheckStatus] = useState<"idle" | "checking" | "available" | "registered">("idle");
   const entryCheckTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Check for existing session on mount
+  useEffect(() => {
+    const session = getSession();
+    if (session) {
+      // Session exists - redirect to home
+      router.push("/home");
+    } else {
+      // No session - check for returning account to pre-fill
+      const returning = getReturningAccount();
+      if (returning) {
+        setReturningAccount(returning);
+      }
+    }
+    setCheckingSession(false);
+  }, [router]);
+
   // Cloud check for entry number existence (cross-device detection)
   const checkEntryNumberCloud = useCallback(async (entryNumber: string) => {
     const normalized = entryNumber.trim().toUpperCase();
