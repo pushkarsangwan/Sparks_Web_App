@@ -16,6 +16,8 @@ import {
   saveChatMessages,
 } from "./storage";
 import { formatExpiryDate, isExpired, getTimeUntilExpiry } from "./connect";
+import { doc, setDoc, collection, getDocs, query, orderBy, limit, where, onSnapshot } from "firebase/firestore";
+import { db } from "./firebase";
 
 /* ---------------------------------------------------------------------------
  * Sparks Connect — LocalStorage Keys
@@ -103,6 +105,105 @@ function saveAllRequests(requests: JoinRequest[]): void {
 }
 
 /* ---------------------------------------------------------------------------
+ * Firestore Sync for Calls (cross-device visibility)
+ * ------------------------------------------------------------------------- */
+
+const CALLS_COLLECTION = "connect_calls";
+const REQUESTS_COLLECTION = "connect_requests";
+
+/** Sync a single Call to Firestore for cross-device visibility */
+export function syncCallToFirestore(call: Call): void {
+  if (typeof navigator !== "undefined" && !navigator.onLine) return;
+  try {
+    void setDoc(doc(db, CALLS_COLLECTION, call.id), call, { merge: true }).catch(() => {});
+  } catch {
+    // Ignore when offline or rules restrict
+  }
+}
+
+/** Sync a JoinRequest to Firestore for cross-device visibility */
+export function syncRequestToFirestore(request: JoinRequest): void {
+  if (typeof navigator !== "undefined" && !navigator.onLine) return;
+  try {
+    void setDoc(doc(db, REQUESTS_COLLECTION, request.id), request, { merge: true }).catch(() => {});
+  } catch {
+    // Ignore when offline or rules restrict
+  }
+}
+
+/** Pull Calls from Firestore and merge with local */
+export async function pullCallsFromFirestore(): Promise<Call[]> {
+  if (typeof window === "undefined") return loadCalls();
+  try {
+    const callsQuery = query(
+      collection(db, CALLS_COLLECTION),
+      orderBy("createdAt", "desc"),
+      limit(100)
+    );
+    const snap = await Promise.race([
+      getDocs(callsQuery),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+    ]);
+    if (!snap || snap.empty) return loadCalls();
+
+    const remoteCalls: Call[] = [];
+    snap.forEach((d) => {
+      const data = d.data() as Omit<Call, "id"> & { id?: string };
+      remoteCalls.push({ ...data, id: data.id || d.id });
+    });
+
+    // Merge: remote wins for same ID, but keep local-only ones
+    const localCalls = loadAllCalls();
+    const byId = new Map<string, Call>();
+    for (const c of localCalls) byId.set(c.id, c);
+    for (const c of remoteCalls) {
+      const existing = byId.get(c.id);
+      if (!existing || new Date(c.updatedAt).getTime() >= new Date(existing.updatedAt).getTime()) {
+        byId.set(c.id, c);
+      }
+    }
+    const merged = Array.from(byId.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    saveAllCalls(merged);
+    return merged;
+  } catch {
+    return loadCalls();
+  }
+}
+
+/** Subscribe to real-time Calls updates from Firestore */
+export function subscribeCallsRealtime(onUpdate: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  try {
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const callsQuery = query(
+      collection(db, CALLS_COLLECTION),
+      orderBy("createdAt", "desc"),
+      limit(100)
+    );
+    const unsub = onSnapshot(
+      callsQuery,
+      () => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          pullCallsFromFirestore().then(() => onUpdate());
+        }, 500);
+      },
+      () => {
+        // Silently fall back to localStorage when offline / rules restrict
+      }
+    );
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsub();
+    };
+  } catch {
+    return () => {};
+  }
+}
+
+/* ---------------------------------------------------------------------------
  * Public API — Calls
  * ------------------------------------------------------------------------- */
 
@@ -164,6 +265,10 @@ export function createCall(callInput: Omit<Call, "id" | "acceptedCount" | "halfw
   const current = loadAllCalls();
   const updated = [newCall, ...current];
   saveAllCalls(updated);
+
+  // Sync to Firestore for cross-device visibility
+  syncCallToFirestore(newCall);
+
   return newCall;
 }
 
@@ -176,6 +281,10 @@ export function updateCall(callId: string, updates: Partial<Omit<Call, "id" | "a
   const updatedCall = { ...calls[index], ...updates, updatedAt: now };
   calls[index] = updatedCall;
   saveAllCalls(calls);
+
+  // Sync to Firestore for cross-device visibility
+  syncCallToFirestore(updatedCall);
+
   return updatedCall;
 }
 
@@ -187,6 +296,9 @@ export function deleteCall(callId: string): boolean {
   // Mark as deleted instead of removing to preserve request history
   calls[index] = { ...calls[index], status: "deleted", updatedAt: new Date().toISOString() };
   saveAllCalls(calls);
+
+  // Sync to Firestore for cross-device visibility
+  syncCallToFirestore(calls[index]);
 
   // Also clean up pending requests for this call
   const requests = loadAllRequests();
@@ -257,6 +369,9 @@ export function createJoinRequest(
   requests.push(newRequest);
   saveAllRequests(requests);
 
+  // Sync to Firestore for cross-device visibility
+  syncRequestToFirestore(newRequest);
+
   // Notify the creator
   const session = getSessionSafe();
   if (session) {
@@ -318,11 +433,16 @@ export function updateJoinRequest(requestId: string, status: RequestStatus): Joi
         updatedAt: now,
       };
       saveAllCalls(calls);
+      // Sync call to Firestore
+      syncCallToFirestore(calls[callIndex]);
     }
   }
 
   requests[index] = { ...request, status, updatedAt: now };
   saveAllRequests(requests);
+
+  // Sync request to Firestore
+  syncRequestToFirestore(requests[index]);
 
   // Remove the join request notification now that it has been handled
   deleteNotificationByRequestId(requestId);
@@ -381,6 +501,10 @@ export function cancelJoinRequest(requestId: string, requesterEntryNumber: strin
 
   requests[index] = { ...requests[index], status: "cancelled", updatedAt: new Date().toISOString() };
   saveAllRequests(requests);
+
+  // Sync to Firestore for cross-device visibility
+  syncRequestToFirestore(requests[index]);
+
   return true;
 }
 

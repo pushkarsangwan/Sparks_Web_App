@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Plus, Search, MapPin, X, Users } from "lucide-react";
 import { Call, CallCategory, Session, JoinRequest } from "@/types/index";
@@ -11,6 +11,8 @@ import {
   loadCallsByAuthor,
   loadRequestsByRequester,
   processExpiredCalls,
+  pullCallsFromFirestore,
+  subscribeCallsRealtime,
 } from "@/lib/connect-storage";
 import { CallCard, getCategoryMeta, SeatsBarInline } from "@/components/Connect/CallCard";
 import { CallDetail } from "@/components/Connect/CallDetail";
@@ -33,6 +35,7 @@ export default function ConnectPage() {
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [editingCallId, setEditingCallId] = useState<string | null>(null);
   const [myRequests, setMyRequests] = useState<JoinRequest[]>([]);
+  const unsubCallsRef = useRef<() => void>(() => {});
 
   // Session + initial load
   useEffect(() => {
@@ -50,6 +53,16 @@ export default function ConnectPage() {
     if (categoryParam && CALL_CATEGORIES.some((c) => c.id === categoryParam)) {
       setSelectedCategory(categoryParam);
     }
+
+    // Pull calls from Firestore for cross-device sync
+    pullCallsFromFirestore().then((merged) => {
+      setCalls(merged);
+    });
+
+    // Set up real-time Firestore listener for cross-device sync
+    unsubCallsRef.current = subscribeCallsRealtime(() => {
+      setCalls(loadActiveCalls());
+    });
   }, [router, searchParams]);
 
   // Refresh calls on updates + periodic expiry sweep
@@ -61,7 +74,6 @@ export default function ConnectPage() {
   }, [session]);
 
   useEffect(() => {
-    refreshCalls();
     const handler = () => refreshCalls();
     window.addEventListener("sparks:connect-calls-updated", handler);
     window.addEventListener("sparks:connect-requests-updated", handler);
@@ -74,8 +86,9 @@ export default function ConnectPage() {
       window.removeEventListener("sparks:connect-requests-updated", handler);
       window.removeEventListener("storage", handler);
       clearInterval(sweep);
+      unsubCallsRef.current();
     };
-  }, [refreshCalls]);
+  }, [refreshCalls, session]);
 
   const filteredCalls = useMemo(() => {
     let filtered = calls;
