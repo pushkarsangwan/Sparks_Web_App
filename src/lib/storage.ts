@@ -634,25 +634,49 @@ export async function deleteComment(sparkId: string, commentId: string): Promise
   }
 }
 
-/** Toggle comment like */
+/** Toggle comment like - uses transaction for atomicity */
 export async function toggleCommentLike(sparkId: string, commentId: string, entryNumber: string): Promise<void> {
   const normalizedEntry = entryNumber.trim().toUpperCase();
   const likeDocRef = doc(db, "comment_likes", `${commentId}_${normalizedEntry}`);
+  const commentRef = doc(db, "comments", commentId);
 
   try {
-    const snap = await getDocFromFirestore(likeDocRef);
-    const alreadyLiked = snap.exists();
+    await runTransaction(db, async (transaction) => {
+      // Read the like document and comment document in transaction
+      const likeSnap = await transaction.get(likeDocRef);
+      const commentSnap = await transaction.get(commentRef);
 
-    if (alreadyLiked) {
-      await deleteDoc(likeDocRef);
-    } else {
-      await setDoc(likeDocRef, {
-        commentId,
-        userEntryNumber: normalizedEntry,
-        createdAt: Timestamp.now(),
+      if (!commentSnap.exists()) {
+        throw new Error("Comment not found");
+      }
+
+      const alreadyLiked = likeSnap.exists();
+      const commentData = commentSnap.data() as Comment;
+
+      // Get current likes array
+      const currentLikes = commentData.likes || [];
+
+      // Compute new state
+      const newLikes = alreadyLiked
+        ? currentLikes.filter((l) => l !== normalizedEntry)
+        : [...currentLikes, normalizedEntry];
+
+      // Write the like document
+      if (alreadyLiked) {
+        transaction.delete(likeDocRef);
+      } else {
+        transaction.set(likeDocRef, {
+          commentId,
+          userEntryNumber: normalizedEntry,
+          createdAt: Timestamp.now(),
+        });
+      }
+
+      // Update the comment document with new likes array
+      transaction.update(commentRef, {
+        likes: newLikes,
       });
-    }
-    // Local cache updated via listener
+    });
   } catch (err) {
     console.error("Failed to toggle comment like:", err);
     throw new Error("Failed to update like. Please try again.");
