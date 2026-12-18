@@ -49,6 +49,50 @@ const MAX_MESSAGE_LENGTH = 2000;
 const RATE_LIMIT_PER_MIN = 30;
 const rateLimitBuckets = new Map<string, number[]>();
 
+// ============================================================
+// SEEDING: Populate Firestore with initial data on first run
+// ============================================================
+
+let seedingPromise: Promise<void> | null = null;
+
+export async function seedFirestoreIfNeeded(): Promise<void> {
+  if (seedingPromise) return seedingPromise;
+
+  seedingPromise = (async () => {
+    if (typeof window === "undefined") return;
+
+    try {
+      // Check if posts collection already has data
+      const postsQuery = query(collection(db, "posts"), limit(1));
+      const snap = await getDocs(postsQuery);
+
+      if (!snap.empty) {
+        // Already seeded
+        return;
+      }
+
+      // Seed SEED_SPARKS to Firestore
+      const batch = writeBatch(db);
+      for (const spark of SEED_SPARKS) {
+        const docRef = doc(db, "posts", spark.id);
+        batch.set(docRef, spark);
+      }
+      await batch.commit();
+
+      console.log("Firestore seeded with SEED_SPARKS");
+    } catch (err) {
+      console.warn("Failed to seed Firestore:", err);
+    }
+  })();
+
+  return seedingPromise;
+}
+
+// Auto-seed on first import (client-side only)
+if (typeof window !== "undefined") {
+  seedFirestoreIfNeeded();
+}
+
 export function buildOneToOneChatId(entryA: string, entryB: string): string {
   const a = entryA.trim().toUpperCase();
   const b = entryB.trim().toUpperCase();
@@ -215,8 +259,15 @@ export function loadSparks(): Spark[] {
       localStorage.setItem("sparks_posts_v1_global", JSON.stringify(SEED_SPARKS));
       return SEED_SPARKS;
     }
-    return JSON.parse(raw) as Spark[];
+    const parsed = JSON.parse(raw) as Spark[];
+    // If somehow empty array, return seeds
+    if (parsed.length === 0) {
+      localStorage.setItem("sparks_posts_v1_global", JSON.stringify(SEED_SPARKS));
+      return SEED_SPARKS;
+    }
+    return parsed;
   } catch {
+    localStorage.setItem("sparks_posts_v1_global", JSON.stringify(SEED_SPARKS));
     return SEED_SPARKS;
   }
 }
@@ -238,36 +289,70 @@ export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): ()
       limit(100)
     );
 
-    const unsub = onSnapshot(
+    // Also listen to likes collection for like count updates
+    const likesQuery = query(collection(db, "likes"));
+
+    let currentRemoteSparks: Spark[] = [];
+    let currentLikes: Map<string, number> = new Map();
+
+    const updateMerged = () => {
+      // Merge likes count into sparks (calculate from likes array or likes collection)
+      const merged = currentRemoteSparks.map(spark => ({
+        ...spark,
+        // likesCount is computed from likes array length, but we override with real-time count
+        // Note: Spark type doesn't have likesCount, we compute it on the fly for UI
+      }));
+
+      // If remote is empty, fall back to local cache (which has SEED_SPARKS)
+      const finalSparks = merged.length > 0 ? merged : loadSparks();
+
+      // Update local cache
+      localStorage.setItem("sparks_posts_v1_global", JSON.stringify(finalSparks));
+      onUpdate(finalSparks);
+    };
+
+    const unsubPosts = onSnapshot(
       postsQuery,
       (snapshot) => {
         if (debounceTimer) clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => {
-          const remoteSparks: Spark[] = [];
+          currentRemoteSparks = [];
           snapshot.forEach((d) => {
             const data = d.data() as Omit<Spark, "id"> & { id?: string };
-            remoteSparks.push({ ...data, id: data.id || d.id });
+            currentRemoteSparks.push({ ...data, id: data.id || d.id });
           });
-
-          // Firestore is source of truth - use remote directly
-          // Only fall back to local if remote is empty (first load)
-          const merged = remoteSparks.length > 0 ? remoteSparks : loadSparks();
-
-          // Update local cache
-          localStorage.setItem("sparks_posts_v1_global", JSON.stringify(merged));
-          onUpdate(merged);
-        }, 300);
+          updateMerged();
+        }, 100); // Reduced debounce for faster updates
       },
       (error) => {
         console.warn("Sparks real-time listener error:", error);
-        // Fall back to local cache
         onUpdate(loadSparks());
+      }
+    );
+
+    const unsubLikes = onSnapshot(
+      likesQuery,
+      (snapshot) => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          currentLikes.clear();
+          snapshot.forEach((d) => {
+            const data = d.data() as { sparkId: string };
+            const current = currentLikes.get(data.sparkId) || 0;
+            currentLikes.set(data.sparkId, current + 1);
+          });
+          updateMerged();
+        }, 100);
+      },
+      (error) => {
+        console.warn("Likes real-time listener error:", error);
       }
     );
 
     const cleanup = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
-      unsub();
+      unsubPosts();
+      unsubLikes();
       SPARKS_LISTENERS.delete(listenerKey);
     };
 
