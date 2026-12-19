@@ -11,7 +11,6 @@ import {
   loadCallsByAuthor,
   loadRequestsByRequester,
   processExpiredCalls,
-  pullCallsFromFirestore,
   subscribeCallsRealtime,
 } from "@/lib/connect-storage";
 import { CallCard, getCategoryMeta, SeatsBarInline } from "@/components/Connect/CallCard";
@@ -54,12 +53,10 @@ export default function ConnectPage() {
       setSelectedCategory(categoryParam);
     }
 
-    // Pull calls from Firestore for cross-device sync
-    pullCallsFromFirestore().then((merged) => {
-      setCalls(merged);
-    });
+    // Initial load from localStorage (fast render)
+    setCalls(loadActiveCalls());
 
-    // Set up real-time Firestore listener for cross-device sync
+    // Set up real-time Firestore listener for cross-device sync (PRIMARY DATA SOURCE)
     unsubCallsRef.current = subscribeCallsRealtime(() => {
       setCalls(loadActiveCalls());
     });

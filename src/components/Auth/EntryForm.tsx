@@ -7,6 +7,7 @@ import {
   createSession,
   EntryAlreadyRegisteredError,
   EntryNameMismatchError,
+  getRemoteUserData,
   getReturningAccount,
   getSession,
   getStoredAccount,
@@ -44,6 +45,8 @@ export function EntryForm() {
   const [hasInteracted, setHasInteracted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [statusNotice, setStatusNotice] = useState("");
+  const [cloudChecking, setCloudChecking] = useState(false);
+  const [cloudAccountExists, setCloudAccountExists] = useState(false);
 
   // Check for existing session on mount
   useEffect(() => {
@@ -88,6 +91,31 @@ export function EntryForm() {
     setStatusNotice("");
   };
 
+  const checkCloudAccount = async (normalizedEntry: string) => {
+    if (normalizedEntry.length !== 11) return;
+    setCloudChecking(true);
+    try {
+      const remoteData = await getRemoteUserData(normalizedEntry);
+      if (remoteData) {
+        setCloudAccountExists(true);
+        setCloudChecking(false);
+        // Auto-switch to Returning User tab
+        if (mode === "first-time") {
+          setStatusNotice(`Account found for ${normalizedEntry}. Please sign in as a returning user.`);
+          setTimeout(() => {
+            switchToReturningFor(normalizedEntry);
+          }, 500);
+        }
+      } else {
+        setCloudAccountExists(false);
+        setCloudChecking(false);
+      }
+    } catch {
+      setCloudChecking(false);
+      setCloudAccountExists(false);
+    }
+  };
+
   const handleForgotPassword = () => {
     resetLocalAuth();
     setReturningAccount(null);
@@ -129,6 +157,16 @@ export function EntryForm() {
           password: validation.fieldErrors.password,
           submit: "",
         });
+
+        // Check cloud for existing account when entry number is complete (11 chars)
+        if (normalizedEntry.length === 11 && !existing) {
+          setCloudChecking(false);
+          setCloudAccountExists(false);
+          checkCloudAccount(normalizedEntry);
+        } else if (normalizedEntry.length !== 11) {
+          setCloudChecking(false);
+          setCloudAccountExists(false);
+        }
       } else {
         setErrors((prev) => ({
           ...prev,
@@ -214,6 +252,19 @@ export function EntryForm() {
 
     setErrors({ name: "", entryNumber: "", password: "", submit: "" });
     setIsSubmitting(true);
+
+    // Final cloud check before creating session
+    const remoteData = await getRemoteUserData(normalizedEntry);
+    if (remoteData) {
+      // Account exists in cloud - should use returning user flow
+      setDuplicateEntry(normalizedEntry);
+      setIsSubmitting(false);
+      setStatusNotice(`Account already exists for ${normalizedEntry}. Redirecting to sign in...`);
+      setTimeout(() => {
+        switchToReturningFor(normalizedEntry);
+      }, 500);
+      return;
+    }
 
     try {
       await createSession(

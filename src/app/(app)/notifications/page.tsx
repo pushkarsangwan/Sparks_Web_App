@@ -37,19 +37,13 @@ export default function NotificationsPage() {
     setSession(s);
     setNotifications(loadNotifications());
 
-    // Set up real-time Firestore listener for cross-device sync
+    // Set up real-time Firestore listener for cross-device sync (PRIMARY DATA SOURCE)
     const unsubNotifs = subscribeNotificationsRealtime((remoteNotifs) => {
       setNotifications(remoteNotifs);
     });
 
-    // Also listen for local events as fallback
-    const handleUpdate = () => setNotifications(loadNotifications());
-    window.addEventListener("sparks:notifications-updated", handleUpdate);
-    window.addEventListener("storage", handleUpdate);
     return () => {
       unsubNotifs();
-      window.removeEventListener("sparks:notifications-updated", handleUpdate);
-      window.removeEventListener("storage", handleUpdate);
     };
   }, [router]);
 
@@ -57,9 +51,8 @@ export default function NotificationsPage() {
     (notification: Notification) => {
       if (!session) return;
 
-      // Mark as read
+      // Mark as read - real-time listener will update state
       markNotificationAsRead(notification.id);
-      setNotifications(loadNotifications());
 
       // Navigate based on type
       if (notification.type === "message") {
@@ -82,12 +75,13 @@ export default function NotificationsPage() {
 
   const handleMarkAllRead = useCallback(() => {
     markAllNotificationsAsRead();
-    setNotifications(loadNotifications());
+    // Real-time listener will update state
   }, []);
 
   const handleDelete = useCallback((id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     deleteNotification(id);
+    // Real-time listener will update state
   }, []);
 
   // Handle Accept/Ignore for join requests directly from notification

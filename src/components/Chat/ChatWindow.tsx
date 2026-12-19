@@ -25,9 +25,6 @@ import {
   loadMessages,
   markChatAsRead,
   toggleMessageReaction,
-  mergeMessageLists,
-  saveChatMessages,
-  pullMessagesFromFirestore,
   subscribeMessagesRealtime,
 } from "@/lib/storage";
 import { emitRealtimeEvent } from "@/lib/realtime";
@@ -142,30 +139,20 @@ export function ChatWindow({
       const session = getSession();
       if (!session) return;
 
-      // Initial load from localStorage
+      // Initial load from localStorage (fast render)
       setMessages(loadMessages(chat.id));
       markChatAsRead(chat.id, currentEntryNumber);
       setReplyingTo(null);
       setOpenMenuMsgId(null);
       setShowDeleteConfirm(false);
-      onMessagesChange?.();
 
-      // Subscribe to real-time messages from Firestore
+      // Subscribe to real-time messages from Firestore (PRIMARY DATA SOURCE)
       if (unsubscribeMessages) {
         unsubscribeMessages();
       }
       unsubscribeMessages = subscribeMessagesRealtime(chat.id, (remoteMsgs) => {
         if (!mounted) return;
         setMessages(remoteMsgs);
-        onMessagesChange?.();
-      });
-
-      // Pull messages from Firestore for cross-device sync (initial)
-      pullMessagesFromFirestore(chat.id).then((mergedMsgs) => {
-        if (mounted) {
-          setMessages(mergedMsgs);
-          onMessagesChange?.();
-        }
       });
     };
 
@@ -175,8 +162,7 @@ export function ChatWindow({
       if (!offlineNow) {
         flushOfflineQueue().then((flushed) => {
           if (flushed > 0) {
-            setMessages(loadMessages(chat.id));
-            onMessagesChange?.();
+            // Messages will be updated via real-time listener
           }
         });
       }
@@ -205,7 +191,7 @@ export function ChatWindow({
       }
       if (unsubscribeMessages) unsubscribeMessages();
     };
-  }, [chat.id, currentEntryNumber, otherName, onMessagesChange]);
+  }, [chat.id, currentEntryNumber, onMessagesChange]);
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -254,7 +240,7 @@ export function ChatWindow({
     if (!draft.trim() && !pendingMedia) return;
 
     try {
-      const updated = await appendChatMessage({
+      await appendChatMessage({
         chatId: chat.id,
         senderEntryNumber: currentEntryNumber,
         senderName: currentUserName,
@@ -263,7 +249,6 @@ export function ChatWindow({
         mediaType: pendingMedia?.type,
         replyTo: replyingTo || undefined,
       });
-      setMessages(updated);
       setDraft("");
       setPendingMedia(null);
       setReplyingTo(null);
@@ -274,7 +259,7 @@ export function ChatWindow({
         chatId: chat.id,
         entryNumber: currentEntryNumber,
       });
-      onMessagesChange?.();
+      // Real-time listener will update messages automatically
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not send message.");
     }
@@ -302,7 +287,7 @@ export function ChatWindow({
     try {
       await deleteMessage(chat.id, messageId);
       setOpenMenuMsgId(null);
-      onMessagesChange?.();
+      // Real-time listener will update messages automatically
     } catch {
       setError("Could not delete message. Try again.");
     }
@@ -313,7 +298,6 @@ export function ChatWindow({
       onDeleteChat(chat.id);
     } else {
       deleteChat(chat.id);
-      onMessagesChange?.();
       onClose?.();
     }
     setShowDeleteConfirm(false);

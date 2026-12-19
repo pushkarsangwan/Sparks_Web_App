@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Spark, Session } from "@/types/index";
 import { CATEGORIES, SEED_SPARKS } from "@/lib/constants";
-import { loadSparks, toggleSparkLike, toggleSavedSpark, loadSavedSparkIds, startOrOpenSparkChat, appendChatMessage, pullSparksFromFirestore, subscribeSparksRealtime } from "@/lib/storage";
+import { loadSparks, toggleSparkLike, toggleSavedSpark, loadSavedSparkIds, startOrOpenSparkChat, appendChatMessage, subscribeSparksRealtime } from "@/lib/storage";
 import { getSession } from "@/lib/auth";
 import { SparkCard } from "@/components/Sparks/SparkCard";
 import { Plus } from "lucide-react";
@@ -39,12 +39,7 @@ export default function HomePage() {
     const allSparks = loadSparks();
     setSparks(allSparks);
 
-    // Pull from Firestore for cross-device sync
-    pullSparksFromFirestore().then((merged) => {
-      setSparks(merged);
-    });
-
-    // Set up real-time Firestore listener for cross-device sync
+    // Set up real-time Firestore listener for cross-device sync (PRIMARY DATA SOURCE)
     const unsubSparks = subscribeSparksRealtime((merged) => {
       setSparks(merged);
     });
@@ -60,11 +55,6 @@ export default function HomePage() {
 
     window.addEventListener("sparks:settings-updated", handleSettingsUpdate);
 
-    // Keep the feed live: new posts, likes and comments update instantly
-    const handlePostsUpdate = () => setSparks(loadSparks());
-    window.addEventListener("sparks:posts-updated", handlePostsUpdate);
-    window.addEventListener("storage", handlePostsUpdate);
-
     // Listen for session changes (user switching accounts in same tab)
     const handleSessionChange = () => {
       const newSession = getSession();
@@ -77,8 +67,6 @@ export default function HomePage() {
     return () => {
       unsubSparks();
       window.removeEventListener("sparks:settings-updated", handleSettingsUpdate);
-      window.removeEventListener("sparks:posts-updated", handlePostsUpdate);
-      window.removeEventListener("storage", handlePostsUpdate);
       window.removeEventListener("sparks:user-updated", handleSessionChange);
     };
   }, [router]);
@@ -86,12 +74,12 @@ export default function HomePage() {
   const handleLike = useCallback((id: string) => {
     if (!session) return;
     toggleSparkLike(id, session.entryNumber);
-    setSparks(loadSparks());
+    // Real-time listener will update state automatically
   }, [session]);
 
   const handleSave = useCallback((id: string) => {
     toggleSavedSpark(id);
-    setSparks(loadSparks());
+    // Real-time listener will update state automatically
   }, []);
 
   const handleExpand = useCallback((spark: Spark) => {

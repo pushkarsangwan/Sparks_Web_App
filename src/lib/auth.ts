@@ -267,10 +267,10 @@ export class PasswordMismatchError extends Error {
 }
 
 /**
- * Single cloud check with 3s timeout using Promise.race + AbortController
+ * Cloud check with retry logic and 5s timeout using Promise.race + AbortController
  * Returns the remote user data if exists, null otherwise
  */
-async function getRemoteUserData(entryNumber: string): Promise<{
+export async function getRemoteUserData(entryNumber: string): Promise<{
   name: string;
   passwordHash?: string;
   avatarUrl?: string;
@@ -284,44 +284,61 @@ async function getRemoteUserData(entryNumber: string): Promise<{
     return null;
   }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 3000);
+  const maxRetries = 2;
+  const baseTimeout = 5000; // 5 seconds
 
-  try {
-    const userRef = doc(db, 'users', normalizedEntry);
-    const snap = await Promise.race([
-      getDoc(userRef),
-      new Promise<never>((_, reject) => {
-        controller.signal.addEventListener('abort', () => {
-          reject(new Error('timeout'));
-        });
-      }),
-    ]);
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), baseTimeout);
 
-    clearTimeout(timeoutId);
+    try {
+      const userRef = doc(db, 'users', normalizedEntry);
+      const snap = await Promise.race([
+        getDoc(userRef),
+        new Promise<never>((_, reject) => {
+          controller.signal.addEventListener('abort', () => {
+            reject(new Error('timeout'));
+          });
+        }),
+      ]);
 
-    if (snap && snap.exists()) {
-      const data = snap.data() as Partial<User> & {
-        passwordHash?: string;
-        lastLogin?: string;
-        joinedAt?: string;
-        createdAt?: string;
-        updatedAt?: string;
-      };
-      return {
-        name: data.name || '',
-        passwordHash: data.passwordHash,
-        avatarUrl: data.avatarUrl,
-        joinedAt: data.createdAt || data.joinedAt || new Date().toISOString(),
-        lastLogin: data.updatedAt || data.lastLogin || new Date().toISOString(),
-      };
+      clearTimeout(timeoutId);
+
+      if (snap && snap.exists()) {
+        const data = snap.data() as Partial<User> & {
+          passwordHash?: string;
+          lastLogin?: string;
+          joinedAt?: string;
+          createdAt?: string;
+          updatedAt?: string;
+        };
+        return {
+          name: data.name || '',
+          passwordHash: data.passwordHash,
+          avatarUrl: data.avatarUrl,
+          joinedAt: data.createdAt || data.joinedAt || new Date().toISOString(),
+          lastLogin: data.updatedAt || data.lastLogin || new Date().toISOString(),
+        };
+      }
+      return null;
+    } catch (err) {
+      clearTimeout(timeoutId);
+      const errorMessage = err instanceof Error ? err.message : String(err);
+
+      // If it's the last attempt or not a timeout, re-throw
+      if (attempt === maxRetries || errorMessage !== 'timeout') {
+        console.warn(`getRemoteUserData failed for ${normalizedEntry} (attempt ${attempt + 1}/${maxRetries + 1}):`, errorMessage);
+        return null;
+      }
+
+      // Wait before retry with exponential backoff
+      const backoffMs = 500 * Math.pow(2, attempt); // 500ms, 1000ms
+      console.log(`Retrying getRemoteUserData for ${normalizedEntry} in ${backoffMs}ms...`);
+      await new Promise(resolve => setTimeout(resolve, backoffMs));
     }
-    return null;
-  } catch {
-    // If Firestore check fails (offline, permission, timeout), return null
-    // The calling function will handle this appropriately
-    return null;
   }
+
+  return null;
 }
 
 /**

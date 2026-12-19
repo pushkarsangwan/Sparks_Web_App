@@ -283,6 +283,8 @@ export function loadSparks(): Spark[] {
   try {
     const raw = localStorage.getItem("sparks_posts_v1_global");
     if (!raw) {
+      // Trigger seeding if Firestore is empty
+      seedFirestoreIfNeeded();
       localStorage.setItem("sparks_posts_v1_global", JSON.stringify(SEED_SPARKS));
       return SEED_SPARKS;
     }
@@ -307,6 +309,9 @@ export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): ()
   if (SPARKS_LISTENERS.has(listenerKey)) {
     return SPARKS_LISTENERS.get(listenerKey)!;
   }
+
+  // Ensure Firestore is seeded before subscribing
+  seedFirestoreIfNeeded();
 
   try {
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
