@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import {
   X,
   MapPin,
@@ -51,6 +52,7 @@ function formatDateTime(iso?: string): string {
 }
 
 export function CallDetail({ callId, session, onClose }: CallDetailProps) {
+  const router = useRouter();
   const [call, setCall] = useState<Call | null>(null);
   const [requests, setRequests] = useState<JoinRequest[]>([]);
   const [myRequest, setMyRequest] = useState<JoinRequest | null>(null);
@@ -183,32 +185,42 @@ export function CallDetail({ callId, session, onClose }: CallDetailProps) {
     }, 500);
   };
 
-  const handleMessageCreator = () => {
+  const handleMessageCreator = async () => {
     if (!canMessageInCall(call, session.entryNumber)) {
       toast.error("You can only message the creator after your join request is accepted.");
       return;
     }
-    openOrCreateDirectChat({
-      currentUserEntry: session.entryNumber,
-      currentUserName: session.name,
-      targetEntry: call.authorEntryNumber,
-      targetName: call.authorName,
-    });
-    window.location.href = "/chat";
+    try {
+      const chat = await openOrCreateDirectChat({
+        currentUserEntry: session.entryNumber,
+        currentUserName: session.name,
+        targetEntry: call.authorEntryNumber,
+        targetName: call.authorName,
+      });
+      onClose();
+      router.push(`/chat?chatId=${encodeURIComponent(chat.id)}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not open chat.");
+    }
   };
 
-  const handleMessageParticipant = (participantEntry: string, participantName: string) => {
+  const handleMessageParticipant = async (participantEntry: string, participantName: string) => {
     if (!canMessageInCall(call, session.entryNumber)) {
       toast.error("You can only message participants after your join request is accepted.");
       return;
     }
-    openOrCreateDirectChat({
-      currentUserEntry: session.entryNumber,
-      currentUserName: session.name,
-      targetEntry: participantEntry,
-      targetName: participantName,
-    });
-    window.location.href = "/chat";
+    try {
+      const chat = await openOrCreateDirectChat({
+        currentUserEntry: session.entryNumber,
+        currentUserName: session.name,
+        targetEntry: participantEntry,
+        targetName: participantName,
+      });
+      onClose();
+      router.push(`/chat?chatId=${encodeURIComponent(chat.id)}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not open chat.");
+    }
   };
 
   const canRequest = !isCreator && !myRequest && !full && !expired && call.status === "active";

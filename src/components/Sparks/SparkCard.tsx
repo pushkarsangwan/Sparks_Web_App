@@ -96,6 +96,9 @@ export function SparkCard({
   }, [spark.authorEntryNumber, spark.authorAvatarUrl]);
 
   const dragStartX = useRef<number | null>(null);
+  const dragStartY = useRef<number | null>(null);
+  const currentDragX = useRef(0);
+  const isHorizontalSwipe = useRef<boolean | null>(null);
   const didDrag = useRef(false);
   const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -203,55 +206,59 @@ export function SparkCard({
     }
   };
 
-  const startDrag = (clientX: number) => {
+  const startDrag = (clientX: number, clientY = 0) => {
     if (!swipeEnabled) return;
     if (hoverTimer.current) clearTimeout(hoverTimer.current);
     dragStartX.current = clientX;
+    dragStartY.current = clientY;
+    currentDragX.current = 0;
+    isHorizontalSwipe.current = null;
     didDrag.current = false;
   };
 
-  const moveDrag = (clientX: number) => {
+  const moveDrag = (clientX: number, clientY = 0) => {
     if (!swipeEnabled) return;
-    if (dragStartX.current === null) return;
-    const delta = clientX - dragStartX.current;
-    if (Math.abs(delta) > 8) didDrag.current = true;
-    if (delta > 0) {
-      setDragX(Math.min(delta, 104));
-    } else {
-      setDragX(Math.max(delta, -80));
+    if (dragStartX.current === null || dragStartY.current === null) return;
+    const deltaX = clientX - dragStartX.current;
+    const deltaY = clientY - dragStartY.current;
+    if (isHorizontalSwipe.current === null && (Math.abs(deltaX) > 8 || Math.abs(deltaY) > 8)) {
+      isHorizontalSwipe.current = Math.abs(deltaX) > Math.abs(deltaY);
     }
+    if (!isHorizontalSwipe.current) return;
+    didDrag.current = true;
+    const clamped = deltaX > 0 ? Math.min(deltaX, 104) : Math.max(deltaX, -80);
+    currentDragX.current = clamped;
+    setDragX(clamped);
   };
 
   const endDrag = () => {
-    if (!swipeEnabled) {
-      setDragX(0);
-      dragStartX.current = null;
-      return;
-    }
-    if (dragX > 64) {
-      onSwipeToChat(spark);
-    } else if (dragX < -52) {
-      onSave(spark.id);
-      // Toggle saved state locally to update UI immediately
-      setSaved(prev => !prev);
-    }
-    setDragX(0);
+    const finalX = currentDragX.current;
     dragStartX.current = null;
+    dragStartY.current = null;
+    currentDragX.current = 0;
+    isHorizontalSwipe.current = null;
+    setDragX(0);
+
+    if (!swipeEnabled) return;
+    if (finalX > 64) {
+      onSwipeToChat(spark);
+    } else if (finalX < -52) {
+      onSave(spark.id);
+      setSaved((prev) => !prev);
+    }
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
     if (!swipeEnabled) return;
-    e.preventDefault();
-    startDrag(e.touches[0].clientX);
+    startDrag(e.touches[0].clientX, e.touches[0].clientY);
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
     if (!swipeEnabled) return;
-    e.preventDefault();
-    moveDrag(e.touches[0].clientX);
+    moveDrag(e.touches[0].clientX, e.touches[0].clientY);
   };
 
-  const handleTouchEnd = (e: React.TouchEvent) => {
+  const handleTouchEnd = () => {
     if (!swipeEnabled) return;
     endDrag();
   };
@@ -504,14 +511,15 @@ export function SparkCard({
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
           onMouseDown={(e) => {
-            if (e.button === 0 && swipeEnabled) startDrag(e.clientX);
+            if (e.button === 0 && swipeEnabled) startDrag(e.clientX, e.clientY);
           }}
           onMouseMove={(e) => {
-            if (dragStartX.current !== null && swipeEnabled) moveDrag(e.clientX);
+            if (dragStartX.current !== null && swipeEnabled) moveDrag(e.clientX, e.clientY);
           }}
           onMouseUp={endDrag}
           style={{
             transform: dragX ? `translateX(${dragX}px)` : undefined,
+            touchAction: "pan-y",
           }}
           className="interactive-card card-glow group relative rounded-[var(--radius-md)] bg-[var(--bg-elevated)] p-5 transition-all duration-200 cursor-pointer select-none"
         >

@@ -1,5 +1,5 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
-import { getFirestore } from 'firebase/firestore';
+import { initializeFirestore, getFirestore, Firestore } from 'firebase/firestore';
 import { getAuth } from 'firebase/auth';
 
 const firebaseConfig = {
@@ -13,6 +13,7 @@ const firebaseConfig = {
 };
 
 let app: FirebaseApp | null = null;
+let firestoreInstance: Firestore | null = null;
 
 export function getFirebaseApp(): FirebaseApp {
   if (!app) {
@@ -22,6 +23,19 @@ export function getFirebaseApp(): FirebaseApp {
   return app;
 }
 
-export const db = getFirestore(getFirebaseApp());
+export function getDb(): Firestore {
+  if (!firestoreInstance) {
+    try {
+      firestoreInstance = initializeFirestore(getFirebaseApp(), {
+        ignoreUndefinedProperties: true,
+      });
+    } catch {
+      firestoreInstance = getFirestore(getFirebaseApp());
+    }
+  }
+  return firestoreInstance;
+}
+
+export const db = getDb();
 
 export const auth = getAuth(getFirebaseApp());

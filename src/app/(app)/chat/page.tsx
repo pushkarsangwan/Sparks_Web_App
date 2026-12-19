@@ -1,22 +1,23 @@
 "use client";
 
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Chat, Session } from "@/types/index";
 import {
   loadChats,
   loadSparks,
   startOrOpenSparkChat,
   deleteChat,
-  pullChatsFromFirestore,
+  subscribeChatsRealtime,
 } from "@/lib/storage";
-import { subscribeChatsListFirestore } from "@/lib/realtime";
 import { getSession } from "@/lib/auth";
 import { ChatCard } from "@/components/Chat/ChatCard";
 import { ChatWindow } from "@/components/Chat/ChatWindow";
 
 export default function ChatPage() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const chatIdParam = searchParams?.get("chatId");
   const [session, setSession] = useState<Session | null>(null);
   const [chats, setChats] = useState<Chat[]>([]);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
@@ -33,38 +34,31 @@ export default function ChatPage() {
     const currentSession = getSession();
     if (!currentSession || !mountedRef.current) return;
 
-    // 1. Show local history immediately (never blank it out).
     const local = loadChats();
     setChats(local);
     setLoading(false);
-
-    // 2. Best-effort pull of conversations created on other browsers/devices,
-    //    merged (not overwriting) with the local list.
-    setSyncing(true);
-    pullChatsFromFirestore(currentSession.entryNumber)
-      .then((merged) => {
-        if (mountedRef.current) setChats(merged);
-      })
-      .finally(() => {
-        if (mountedRef.current) setSyncing(false);
-      });
   }, []);
 
   // Function to set up Firestore listener for current user
   const setupFirestoreListener = useCallback((entryNumber: string) => {
-    // Clean up existing listener
     unsubFirestoreRef.current();
-
-    // Set up new listener
-    const unsub = subscribeChatsListFirestore(entryNumber, () => {
-      const currentSession = getSession();
-      if (!currentSession || !mountedRef.current) return;
-      pullChatsFromFirestore(currentSession.entryNumber).then((merged) => {
-        if (mountedRef.current) setChats(merged);
-      });
+    setSyncing(true);
+    const unsub = subscribeChatsRealtime(entryNumber, () => {
+      if (mountedRef.current) {
+        setChats(loadChats());
+        setLoading(false);
+        setSyncing(false);
+      }
     });
     unsubFirestoreRef.current = unsub;
   }, []);
+
+  useEffect(() => {
+    if (!chatIdParam) return;
+    setSelectedChatId(chatIdParam);
+    setIsExpanded(true);
+    setChats(loadChats());
+  }, [chatIdParam]);
 
   useEffect(() => {
     mountedRef.current = true;

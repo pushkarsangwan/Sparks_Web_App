@@ -24,10 +24,11 @@ import {
   flushOfflineQueue,
   loadMessages,
   markChatAsRead,
+  mergeMessageLists,
   toggleMessageReaction,
   subscribeMessagesRealtime,
 } from "@/lib/storage";
-import { emitRealtimeEvent } from "@/lib/realtime";
+import { emitRealtimeEvent, subscribeChatRealtime } from "@/lib/realtime";
 import { Avatar } from "@/components/UI/Avatar";
 import { Button } from "@/components/UI/Button";
 import { getPublicProfile, getSession } from "@/lib/auth";
@@ -153,8 +154,27 @@ export function ChatWindow({
       unsubscribeMessages = subscribeMessagesRealtime(chat.id, (remoteMsgs) => {
         if (!mounted) return;
         setMessages(remoteMsgs);
+        onMessagesChange?.();
       });
     };
+
+    const unsubRT = subscribeChatRealtime({
+      chatId: chat.id,
+      entryNumber: currentEntryNumber,
+      onEvent: (event) => {
+        if (!mounted) return;
+        if (event.type === "typing:start" && event.entryNumber !== currentEntryNumber) {
+          setTypingUser(event.name);
+          if (remoteTypingClearTimer.current) clearTimeout(remoteTypingClearTimer.current);
+          remoteTypingClearTimer.current = setTimeout(() => setTypingUser(null), 3000);
+        } else if (event.type === "typing:stop" && event.entryNumber !== currentEntryNumber) {
+          setTypingUser(null);
+        } else if (event.type === "message:new") {
+          setMessages((prev) => mergeMessageLists(prev, [event.message]));
+          onMessagesChange?.();
+        }
+      },
+    });
 
     const updateOnlineState = () => {
       const offlineNow = typeof navigator !== "undefined" && !navigator.onLine;
@@ -190,6 +210,7 @@ export function ChatWindow({
         clearTimeout(remoteTypingClearTimer.current);
       }
       if (unsubscribeMessages) unsubscribeMessages();
+      unsubRT();
     };
   }, [chat.id, currentEntryNumber, onMessagesChange]);
 

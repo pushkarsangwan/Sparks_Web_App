@@ -185,16 +185,16 @@ export function subscribeChatsListFirestore(
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     const chatsQuery = query(
       collection(db, "chats"),
-      where("participants", "array-contains", entryNumber)
+      where("participants", "array-contains", entryNumber.trim().toUpperCase())
     );
     const unsub = onSnapshot(
       chatsQuery,
       () => {
         if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(onChatsUpdate, 500);
+        debounceTimer = setTimeout(onChatsUpdate, 300);
       },
-      () => {
-        // Silent fallback
+      (err) => {
+        console.error("[Realtime] Chats list listener error:", err);
       }
     );
     // Keep doc import used cleanly if needed

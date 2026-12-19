@@ -4,7 +4,8 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Spark, Session } from "@/types/index";
 import { CATEGORIES, SEED_SPARKS } from "@/lib/constants";
-import { loadSparks, toggleSparkLike, toggleSavedSpark, loadSavedSparkIds, startOrOpenSparkChat, appendChatMessage, subscribeSparksRealtime } from "@/lib/storage";
+import { loadSparks, toggleSparkLike, toggleSavedSpark, loadSavedSparkIds, startOrOpenSparkChat, appendChatMessage, subscribeSparksRealtime, subscribeChatsRealtime, normalizeEntry } from "@/lib/storage";
+import { toast } from "sonner";
 import { getSession } from "@/lib/auth";
 import { SparkCard } from "@/components/Sparks/SparkCard";
 import { Plus } from "lucide-react";
@@ -43,6 +44,7 @@ export default function HomePage() {
     const unsubSparks = subscribeSparksRealtime((merged) => {
       setSparks(merged);
     });
+    const unsubChats = subscribeChatsRealtime(s.entryNumber, () => {});
 
     const settings = loadSettings();
     setHoverZoomEnabled(settings.hoverZoom);
@@ -66,6 +68,7 @@ export default function HomePage() {
 
     return () => {
       unsubSparks();
+      unsubChats();
       window.removeEventListener("sparks:settings-updated", handleSettingsUpdate);
       window.removeEventListener("sparks:user-updated", handleSessionChange);
     };
@@ -89,13 +92,21 @@ export default function HomePage() {
   const handleSwipeToChat = useCallback(
     async (spark: Spark) => {
       if (!session) return;
-      const chat = await startOrOpenSparkChat({
-        currentUserEntry: session.entryNumber,
-        currentUserName: session.name,
-        spark,
-      });
-      setChats((prev) => [chat, ...prev.filter((c) => c.id !== chat.id)]);
-      router.push("/chat");
+      if (normalizeEntry(spark.authorEntryNumber) === normalizeEntry(session.entryNumber)) {
+        return;
+      }
+      try {
+        const chat = await startOrOpenSparkChat({
+          currentUserEntry: session.entryNumber,
+          currentUserName: session.name,
+          spark,
+        });
+        setChats((prev) => [chat, ...prev.filter((c) => c.id !== chat.id)]);
+        router.push(`/chat?chatId=${encodeURIComponent(chat.id)}`);
+      } catch (err) {
+        console.error("[SwipeToChat] Failed to open chat:", err);
+        toast.error(err instanceof Error ? err.message : "Could not open chat. Please try again.");
+      }
     },
     [session, router]
   );

@@ -22,6 +22,43 @@ import {
 } from "firebase/firestore";
 import { db } from "./firebase";
 
+/** Recursively remove keys whose value is `undefined` before Firestore writes. */
+export function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === "object") {
+    if (value instanceof Date || typeof (value as { toDate?: unknown }).toDate === "function") {
+      return value;
+    }
+    const cleaned: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        cleaned[k] = stripUndefined(v);
+      }
+    }
+    return cleaned as T;
+  }
+  return value;
+}
+
+/** Safely convert a Firestore Timestamp, Date, number, or ISO string to an ISO string. */
+export function toIsoString(val: unknown): string {
+  if (!val) return new Date(0).toISOString();
+  if (typeof val === "string") return val;
+  if (val instanceof Date) return val.toISOString();
+  if (typeof (val as { toDate?: unknown }).toDate === "function") {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof val === "number") return new Date(val).toISOString();
+  return new Date(0).toISOString();
+}
+
+/** Normalize an entry number consistently everywhere. */
+export function normalizeEntry(entry: string): string {
+  return (entry || "").trim().toUpperCase();
+}
+
 // Get current user's entry number for user-specific storage
 function getCurrentEntryNumber(): string | null {
   if (typeof window === "undefined") return null;
@@ -167,6 +204,7 @@ export async function addSpark(
   const now = new Date().toISOString();
   const newSpark: Spark = {
     ...sparkInput,
+    authorEntryNumber: normalizeEntry(sparkInput.authorEntryNumber),
     id: `spark-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     likes: [],
     commentsCount: 0,
@@ -178,7 +216,7 @@ export async function addSpark(
 
   // Write to Firestore FIRST (source of truth)
   try {
-    await setDoc(doc(db, "posts", newSpark.id), newSpark);
+    await setDoc(doc(db, "posts", newSpark.id), stripUndefined(newSpark));
   } catch (err) {
     console.error("Failed to write spark to Firestore:", err);
     throw new Error("Failed to create spark. Please try again.");
@@ -187,7 +225,7 @@ export async function addSpark(
   // Local cache will be updated via real-time listener
   // For immediate UI feedback, also update localStorage optimistically
   if (typeof window !== "undefined") {
-    const current = loadSparks();
+    const current = loadSparks().filter((s) => s.id !== newSpark.id);
     const updated = [newSpark, ...current];
     localStorage.setItem("sparks_posts_v1_global", JSON.stringify(updated));
     window.dispatchEvent(new Event("sparks:posts-updated"));
@@ -238,7 +276,7 @@ export async function toggleSparkLike(sparkId: string, entryNumber: string): Pro
       // Update the spark document with new likes array (count is derived from array length)
       transaction.update(sparkRef, {
         likes: newLikes,
-        updatedAt: Timestamp.now(),
+        updatedAt: new Date().toISOString(),
       });
 
       // Prepare notification data (execute outside transaction)
@@ -301,120 +339,84 @@ export function loadSparks(): Spark[] {
   }
 }
 
+const sparkSubscribers = new Set<(sparks: Spark[]) => void>();
+let activeSparksUnsub: (() => void) | null = null;
+
+function normalizeSparkDoc(docId: string, data: Record<string, unknown>): Spark {
+  return {
+    ...(data as Omit<Spark, "id">),
+    id: (data.id as string) || docId,
+    authorEntryNumber: normalizeEntry((data.authorEntryNumber as string) || ""),
+    likes: Array.isArray(data.likes) ? (data.likes as string[]) : [],
+    tags: Array.isArray(data.tags) ? (data.tags as string[]) : [],
+    mediaUrls: Array.isArray(data.mediaUrls) ? (data.mediaUrls as string[]) : [],
+    mediaTypes: Array.isArray(data.mediaTypes) ? (data.mediaTypes as ("image" | "video")[]) : [],
+    commentsCount: typeof data.commentsCount === "number" ? data.commentsCount : 0,
+    sharesCount: typeof data.sharesCount === "number" ? data.sharesCount : 0,
+    savesCount: typeof data.savesCount === "number" ? data.savesCount : 0,
+    createdAt: toIsoString(data.createdAt),
+    updatedAt: toIsoString(data.updatedAt),
+  };
+}
+
 /** Subscribe to real-time Sparks updates from Firestore - PRIMARY DATA SOURCE */
 export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): () => void {
   if (typeof window === "undefined") return () => {};
 
-  const listenerKey = "sparks_global";
-  if (SPARKS_LISTENERS.has(listenerKey)) {
-    return SPARKS_LISTENERS.get(listenerKey)!;
-  }
-
-  // Ensure Firestore is seeded before subscribing
+  sparkSubscribers.add(onUpdate);
   seedFirestoreIfNeeded();
 
-  try {
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const postsQuery = query(
-      collection(db, "posts"),
-      orderBy("createdAt", "desc"),
-      limit(100)
-    );
-
-    let remoteSparks: Spark[] = [];
-
-    /**
-     * Merge remote sparks with local localStorage cache.
-     * Remote data takes precedence for existing sparks,
-     * but local-only additions are preserved.
-     */
-    const mergeAndNotify = () => {
-      const localSparks = loadSparks();
-      const mergedSparks: Spark[] = [];
-      const seenIds = new Set<string>();
-
-      // First, process remote sparks (remote takes precedence for updates)
-      for (const remote of remoteSparks) {
-        seenIds.add(remote.id);
-        const local = localSparks.find(l => l.id === remote.id);
-
-        mergedSparks.push({
-          ...remote,
-          // likesCount computed from likes array length
-          commentsCount: local?.commentsCount ?? remote.commentsCount ?? 0,
-          sharesCount: local?.sharesCount ?? remote.sharesCount ?? 0,
-          savesCount: local?.savesCount ?? remote.savesCount ?? 0,
-        });
-      }
-
-      // Preserve any local sparks not in remote (local-only additions)
-      for (const local of localSparks) {
-        if (!seenIds.has(local.id)) {
-          mergedSparks.push(local);
-        }
-      }
-
-      // Sort by createdAt descending
-      mergedSparks.sort((a, b) =>
-        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  if (!activeSparksUnsub) {
+    try {
+      const postsQuery = query(
+        collection(db, "posts"),
+        orderBy("createdAt", "desc"),
+        limit(100)
       );
 
-      // Update localStorage cache
-      try {
-        localStorage.setItem("sparks_posts_v1_global", JSON.stringify(mergedSparks));
-      } catch {
-        // Ignore storage errors
-      }
+      activeSparksUnsub = onSnapshot(
+        postsQuery,
+        (snapshot) => {
+          const remoteSparks: Spark[] = snapshot.docs.map((d) =>
+            normalizeSparkDoc(d.id, d.data() as Record<string, unknown>)
+          );
 
-      // Notify subscribers
-      onUpdate(mergedSparks);
-    };
+          remoteSparks.sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
 
-    const unsubPosts = onSnapshot(
-      postsQuery,
-      (snapshot) => {
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
-          remoteSparks = [];
-          snapshot.forEach((doc) => {
-            const data = doc.data() as Omit<Spark, "id"> & { id?: string };
-            remoteSparks.push({ ...data, id: data.id || doc.id });
-          });
-          mergeAndNotify();
-        }, 100);
-      },
-      (error) => {
-        console.warn("Sparks real-time listener error:", error);
-        // Gracefully fall back to localStorage cache on error
-        try {
-          const localSparks = loadSparks();
-          onUpdate(localSparks);
-        } catch {
-          onUpdate(SEED_SPARKS);
+          // Remote Firestore is the authoritative source of truth (so deletes & counts sync!)
+          if (remoteSparks.length > 0 || !snapshot.metadata.fromCache) {
+            try {
+              localStorage.setItem("sparks_posts_v1_global", JSON.stringify(remoteSparks));
+              window.dispatchEvent(new Event("sparks:posts-updated"));
+            } catch {
+              // Ignore storage errors
+            }
+            sparkSubscribers.forEach((cb) => cb(remoteSparks));
+          }
+        },
+        (error) => {
+          console.error("[Sparks] Real-time listener error:", error);
+          const fallback = loadSparks();
+          sparkSubscribers.forEach((cb) => cb(fallback));
         }
-      }
-    );
-
-    const cleanup = () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      unsubPosts();
-      SPARKS_LISTENERS.delete(listenerKey);
-    };
-
-    SPARKS_LISTENERS.set(listenerKey, cleanup);
-    // Start listening immediately - don't wait
-    return cleanup;
-  } catch (error) {
-    console.warn("Failed to subscribe to sparks realtime:", error);
-    // Fall back to localStorage on any error
-    try {
+      );
+    } catch (error) {
+      console.error("Failed to subscribe to sparks realtime:", error);
       onUpdate(loadSparks());
-    } catch {
-      onUpdate(SEED_SPARKS);
     }
-    return () => {};
+  } else {
+    onUpdate(loadSparks());
   }
+
+  return () => {
+    sparkSubscribers.delete(onUpdate);
+    if (sparkSubscribers.size === 0 && activeSparksUnsub) {
+      activeSparksUnsub();
+      activeSparksUnsub = null;
+    }
+  };
 }
 
 /** Delete a spark */
@@ -475,15 +477,15 @@ export async function updateSpark(
       throw new Error("Spark content cannot be empty.");
     }
 
-    const updateData: Record<string, unknown> = { updatedAt: Timestamp.now() };
+    const updateData: Record<string, unknown> = { updatedAt: new Date().toISOString() };
     if (nextTitle !== undefined) updateData.title = nextTitle.slice(0, 120);
     if (nextBody !== undefined) updateData.body = nextBody.trim().slice(0, 5000);
     if (nextCategory) updateData.category = nextCategory;
 
-    await setDoc(sparkRef, updateData, { merge: true });
+    await setDoc(sparkRef, stripUndefined(updateData), { merge: true });
 
     // Local cache updated via listener
-    return { ...spark, ...updateData, updatedAt: new Date().toISOString() } as Spark;
+    return { ...spark, ...updateData } as Spark;
   } catch (err) {
     console.error("Failed to update spark:", err);
     throw err;
@@ -526,14 +528,14 @@ export async function addComment(params: {
 
   // Write to Firestore FIRST
   try {
-    await setDoc(doc(db, "comments", newComment.id), newComment);
+    await setDoc(doc(db, "comments", newComment.id), stripUndefined(newComment));
 
     // Update spark's commentsCount
     const commentsQuery = query(collection(db, "comments"), where("sparkId", "==", sparkId));
     const commentsSnap = await getDocs(commentsQuery);
     await setDoc(doc(db, "posts", sparkId), {
       commentsCount: commentsSnap.size,
-      updatedAt: now
+      updatedAt: new Date().toISOString(),
     }, { merge: true });
 
     // Notify author
@@ -631,7 +633,7 @@ export async function deleteComment(sparkId: string, commentId: string): Promise
     const commentsSnap = await getDocs(commentsQuery);
     await setDoc(doc(db, "posts", sparkId), {
       commentsCount: commentsSnap.size,
-      updatedAt: Timestamp.now()
+      updatedAt: new Date().toISOString(),
     }, { merge: true });
   } catch (err) {
     console.error("Failed to delete comment:", err);
@@ -773,7 +775,7 @@ function saveChatsList(chats: Chat[]): void {
   notifyChatsUpdated();
 }
 
-/** Open or create direct chat - writes to Firestore FIRST */
+/** Open or create direct chat - writes to Firestore FIRST and updates local cache immediately */
 export async function openOrCreateDirectChat(params: {
   currentUserEntry: string;
   currentUserName: string;
@@ -783,18 +785,17 @@ export async function openOrCreateDirectChat(params: {
   initialMessage?: string;
 }): Promise<Chat> {
   const {
-    currentUserEntry,
     currentUserName,
-    targetEntry,
     targetName,
     spark,
     initialMessage,
   } = params;
 
-  const participants = enforceOneToOneChat([currentUserEntry, targetEntry]);
+  const me = normalizeEntry(params.currentUserEntry);
+  const them = normalizeEntry(params.targetEntry);
+  const participants = enforceOneToOneChat([me, them]);
   const chatId = buildOneToOneChatId(participants[0], participants[1]);
-  const now = Timestamp.now();
-  const nowISO = now.toDate().toISOString();
+  const nowISO = new Date().toISOString();
 
   const sparkPreview: SparkPreview | undefined = spark
     ? {
@@ -806,96 +807,98 @@ export async function openOrCreateDirectChat(params: {
     : undefined;
 
   try {
-    // Check if chat exists in Firestore
     const chatRef = doc(db, "chats", chatId);
     const chatSnap = await getDocFromFirestore(chatRef);
 
     if (chatSnap.exists()) {
-      const existingChat = chatSnap.data() as Chat;
+      const raw = chatSnap.data() as Record<string, unknown>;
+      const existingChat: Chat = {
+        ...(raw as Omit<Chat, "id">),
+        id: chatId,
+        updatedAt: toIsoString(raw.updatedAt),
+        lastMessage: {
+          ...(raw.lastMessage as Chat["lastMessage"]),
+          timestamp: toIsoString((raw.lastMessage as Chat["lastMessage"])?.timestamp),
+        },
+      };
 
-      // If there's an initial message, send it
-      if (sparkPreview && initialMessage) {
+      if (raw.status === "deleted") {
+        await setDoc(chatRef, { status: "active", updatedAt: nowISO }, { merge: true });
+      }
+
+      if (initialMessage) {
         await appendChatMessage({
           chatId: existingChat.id,
-          senderEntryNumber: currentUserEntry,
+          senderEntryNumber: me,
           senderName: currentUserName,
           content: initialMessage,
           sharedSpark: sparkPreview,
         });
       } else if (sparkPreview && (!existingChat.referencedSpark || existingChat.referencedSpark.id !== sparkPreview.id)) {
-        // Update referenced spark
-        await setDoc(chatRef, {
-          referencedSpark: sparkPreview,
-          updatedAt: now
-        }, { merge: true });
+        existingChat.referencedSpark = sparkPreview;
+        existingChat.updatedAt = nowISO;
+        await setDoc(
+          chatRef,
+          stripUndefined({ referencedSpark: sparkPreview, updatedAt: nowISO }),
+          { merge: true }
+        );
       }
 
+      const currentChats = loadChats().filter((c) => c.id !== existingChat.id);
+      saveChatsList([existingChat, ...currentChats]);
       return existingChat;
     }
 
-    // Create new chat
     const newChat: Chat = {
       id: chatId,
       participants,
       participantNames: {
-        [currentUserEntry]: currentUserName,
-        [targetEntry]: targetName,
+        [me]: currentUserName,
+        [them]: targetName,
       },
       participantAvatars: {},
       lastMessage: {
         content: initialMessage
           ? sanitizeMessageContent(initialMessage)
-          : (sparkPreview ? `Conversation about "${sparkPreview.title}"` : "No messages yet"),
-        senderEntryNumber: initialMessage ? currentUserEntry : "",
+          : sparkPreview
+          ? `Conversation about "${sparkPreview.title}"`
+          : "No messages yet",
+        senderEntryNumber: initialMessage ? me : "",
         timestamp: nowISO,
-        readBy: [currentUserEntry],
+        readBy: [me],
       },
       unreadCount: {
-        [currentUserEntry]: 0,
-        [targetEntry]: initialMessage ? 1 : 0,
+        [me]: 0,
+        [them]: initialMessage ? 1 : 0,
       },
-      referencedSpark: sparkPreview,
+      ...(sparkPreview ? { referencedSpark: sparkPreview } : {}),
       updatedAt: nowISO,
     };
 
-    // Write to Firestore FIRST
-    await setDoc(chatRef, newChat);
+    await setDoc(chatRef, stripUndefined({ ...newChat, status: "active" }));
 
-    // If there's an initial message, create it
+    const currentChats = loadChats().filter((c) => c.id !== newChat.id);
+    saveChatsList([newChat, ...currentChats]);
+
     if (initialMessage) {
       const firstMsg: Message = {
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         chatId,
-        senderEntryNumber: currentUserEntry,
+        senderEntryNumber: me,
         senderName: currentUserName,
         content: sanitizeMessageContent(initialMessage),
-        sharedSpark: sparkPreview,
-        readBy: [currentUserEntry],
+        ...(sparkPreview ? { sharedSpark: sparkPreview } : {}),
+        readBy: [me],
         createdAt: nowISO,
       };
 
-      await setDoc(doc(db, "messages", firstMsg.id), firstMsg);
+      await setDoc(doc(db, "messages", firstMsg.id), stripUndefined(firstMsg));
+      saveChatMessages(chatId, mergeMessageLists(loadMessages(chatId), [firstMsg]));
 
-      // Update chat with message
-      await setDoc(chatRef, {
-        lastMessage: {
-          content: firstMsg.content,
-          senderEntryNumber: currentUserEntry,
-          timestamp: nowISO,
-          readBy: [currentUserEntry],
-        },
-        unreadCount: {
-          [currentUserEntry]: 0,
-          [targetEntry]: 1,
-        },
-        updatedAt: nowISO,
-      }, { merge: true });
-
-      // Notify recipient
       await addNotification({
         type: "message",
-        recipientEntryNumber: targetEntry,
-        actorEntryNumber: currentUserEntry,
+        recipientEntryNumber: them,
+        actorEntryNumber: me,
         actorName: currentUserName,
         chatId,
         callTitle: firstMsg.content.slice(0, 80),
@@ -917,14 +920,10 @@ export async function openOrCreateDirectChat(params: {
 export function subscribeChatsRealtime(entryNumber: string, onUpdate: () => void): () => void {
   if (typeof window === "undefined") return () => {};
 
-  const listenerKey = `chats_${entryNumber}`;
-  if (CHATS_LISTENERS.has(listenerKey)) {
-    return CHATS_LISTENERS.get(listenerKey)!;
-  }
+  const normalized = normalizeEntry(entryNumber);
+  if (!normalized) return () => {};
 
   try {
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-    const normalized = entryNumber.trim().toUpperCase();
     const chatsQuery = query(
       collection(db, "chats"),
       where("participants", "array-contains", normalized)
@@ -933,40 +932,41 @@ export function subscribeChatsRealtime(entryNumber: string, onUpdate: () => void
     const unsub = onSnapshot(
       chatsQuery,
       (snapshot) => {
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
-          const remoteChats: Chat[] = [];
-          snapshot.forEach((d) => {
-            const data = d.data() as Omit<Chat, "id"> & { id?: string };
-            if (!data || !Array.isArray(data.participants)) return;
-            remoteChats.push({ ...data, id: data.id || d.id });
+        const remoteChats: Chat[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as Record<string, unknown>;
+          if (!data || !Array.isArray(data.participants)) return;
+          if (data.status === "deleted") return;
+          const lm = (data.lastMessage || {}) as Partial<Chat["lastMessage"]>;
+          remoteChats.push({
+            ...(data as Omit<Chat, "id">),
+            id: (data.id as string) || d.id,
+            updatedAt: toIsoString(data.updatedAt),
+            lastMessage: {
+              content: lm.content || "",
+              senderEntryNumber: lm.senderEntryNumber || "",
+              timestamp: toIsoString(lm.timestamp),
+              readBy: Array.isArray(lm.readBy) ? lm.readBy : [],
+            },
           });
+        });
 
-          // Sort by updatedAt desc
-          remoteChats.sort((a, b) =>
-            new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
-          );
+        remoteChats.sort((a, b) =>
+          new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+        );
 
-          // Update local cache
-          saveChatsList(remoteChats);
-          onUpdate();
-        }, 300);
+        saveChatsList(remoteChats);
+        onUpdate();
       },
       (error) => {
-        console.warn("Chats real-time listener error:", error);
+        console.error("[Chats] Real-time listener error:", error);
         onUpdate();
       }
     );
 
-    const cleanup = () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      unsub();
-      CHATS_LISTENERS.delete(listenerKey);
-    };
-
-    CHATS_LISTENERS.set(listenerKey, cleanup);
-    return cleanup;
-  } catch {
+    return unsub;
+  } catch (err) {
+    console.error("[Chats] Failed to subscribe:", err);
     return () => {};
   }
 }
@@ -1002,50 +1002,44 @@ export function saveChatMessages(chatId: string, messages: Message[]): void {
 export function subscribeMessagesRealtime(chatId: string, onUpdate: (messages: Message[]) => void): () => void {
   if (typeof window === "undefined") return () => {};
 
-  const listenerKey = `messages_${chatId}`;
-  if (MESSAGES_LISTENERS.has(listenerKey)) {
-    return MESSAGES_LISTENERS.get(listenerKey)!;
-  }
-
   try {
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    // Query by chatId only and sort client-side so it works even before composite index deploys
     const messagesQuery = query(
       collection(db, "messages"),
-      where("chatId", "==", chatId),
-      orderBy("createdAt", "asc")
+      where("chatId", "==", chatId)
     );
 
     const unsub = onSnapshot(
       messagesQuery,
       (snapshot) => {
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
-          const remoteMsgs: Message[] = [];
-          snapshot.forEach((d) => {
-            const data = d.data() as Omit<Message, "id"> & { id?: string };
-            remoteMsgs.push({ ...data, id: data.id || d.id });
+        const remoteMsgs: Message[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as Record<string, unknown>;
+          remoteMsgs.push({
+            ...(data as Omit<Message, "id">),
+            id: (data.id as string) || d.id,
+            senderEntryNumber: normalizeEntry((data.senderEntryNumber as string) || ""),
+            readBy: Array.isArray(data.readBy) ? (data.readBy as string[]) : [],
+            createdAt: toIsoString(data.createdAt),
           });
+        });
 
-          // Update local cache
-          saveChatMessages(chatId, remoteMsgs);
-          onUpdate(remoteMsgs);
-        }, 300);
+        remoteMsgs.sort(
+          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+        );
+
+        saveChatMessages(chatId, remoteMsgs);
+        onUpdate(remoteMsgs);
       },
       (error) => {
-        console.warn("Messages real-time listener error:", error);
+        console.error("[Messages] Real-time listener error:", error);
         onUpdate(loadMessages(chatId));
       }
     );
 
-    const cleanup = () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      unsub();
-      MESSAGES_LISTENERS.delete(listenerKey);
-    };
-
-    MESSAGES_LISTENERS.set(listenerKey, cleanup);
-    return cleanup;
-  } catch {
+    return unsub;
+  } catch (err) {
+    console.error("[Messages] Failed to subscribe:", err);
     return () => {};
   }
 }
@@ -1063,7 +1057,6 @@ export async function appendChatMessage(params: {
 }): Promise<Message[]> {
   const {
     chatId,
-    senderEntryNumber,
     senderName,
     content,
     mediaUrl,
@@ -1071,6 +1064,7 @@ export async function appendChatMessage(params: {
     sharedSpark,
     replyTo,
   } = params;
+  const senderEntryNumber = normalizeEntry(params.senderEntryNumber);
 
   if (!checkChatRateLimit(chatId)) {
     throw new Error("Rate limit reached (30 messages/minute). Please wait a moment.");
@@ -1082,8 +1076,7 @@ export async function appendChatMessage(params: {
   }
 
   const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
-  const now = Timestamp.now();
-  const nowISO = now.toDate().toISOString();
+  const nowISO = new Date().toISOString();
 
   const newMsg: Message = {
     id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1091,10 +1084,10 @@ export async function appendChatMessage(params: {
     senderEntryNumber,
     senderName,
     content: cleanContent,
-    mediaUrl,
-    mediaType,
-    sharedSpark,
-    replyTo,
+    ...(mediaUrl ? { mediaUrl } : {}),
+    ...(mediaType ? { mediaType } : {}),
+    ...(sharedSpark ? { sharedSpark } : {}),
+    ...(replyTo ? { replyTo } : {}),
     pending: isOffline,
     readBy: [senderEntryNumber],
     createdAt: nowISO,
@@ -1102,37 +1095,45 @@ export async function appendChatMessage(params: {
 
   if (!isOffline) {
     try {
-      // Write message to Firestore FIRST
-      await setDoc(doc(db, "messages", newMsg.id), newMsg);
+      await setDoc(doc(db, "messages", newMsg.id), stripUndefined(newMsg));
 
-      // Update chat's lastMessage and unreadCount
       const chatRef = doc(db, "chats", chatId);
       const chatSnap = await getDocFromFirestore(chatRef);
+      const lastContent =
+        cleanContent ||
+        (mediaType === "video"
+          ? "Sent a video"
+          : mediaType === "image"
+          ? "Sent an image"
+          : sharedSpark
+          ? `Shared Spark: ${sharedSpark.title}`
+          : "");
 
       if (chatSnap.exists()) {
         const chat = chatSnap.data() as Chat;
-        const recipient = chat.participants.find((p) => p !== senderEntryNumber);
+        const recipient = chat.participants.find((p) => normalizeEntry(p) !== senderEntryNumber);
 
-        const unreadCount = { ...chat.unreadCount };
+        const unreadCount = { ...(chat.unreadCount || {}) };
         if (recipient) {
           unreadCount[recipient] = (unreadCount[recipient] || 0) + 1;
         }
 
-        await setDoc(chatRef, {
-          lastMessage: {
-            content: cleanContent ||
-              (mediaType === "video" ? "Sent a video" :
-               mediaType === "image" ? "Sent an image" :
-               sharedSpark ? `Shared Spark: ${sharedSpark.title}` : ""),
-            senderEntryNumber,
-            timestamp: nowISO,
-            readBy: [senderEntryNumber],
-          },
-          unreadCount,
-          updatedAt: nowISO,
-        }, { merge: true });
+        await setDoc(
+          chatRef,
+          stripUndefined({
+            status: "active",
+            lastMessage: {
+              content: lastContent,
+              senderEntryNumber,
+              timestamp: nowISO,
+              readBy: [senderEntryNumber],
+            },
+            unreadCount,
+            updatedAt: nowISO,
+          }),
+          { merge: true }
+        );
 
-        // Notify recipient
         if (recipient) {
           await addNotification({
             type: "message",
@@ -1140,7 +1141,7 @@ export async function appendChatMessage(params: {
             actorEntryNumber: senderEntryNumber,
             actorName: senderName,
             chatId,
-            callTitle: (cleanContent || (mediaType === "video" ? "Sent a video" : mediaType === "image" ? "Sent an image" : sharedSpark ? `Shared Spark: ${sharedSpark.title}` : "")).slice(0, 80),
+            callTitle: lastContent.slice(0, 80),
             createdAt: nowISO,
             read: false,
           });
@@ -1153,44 +1154,52 @@ export async function appendChatMessage(params: {
       throw new Error("Failed to send message. Please try again.");
     }
   } else {
-    // Queue for offline
     queueOfflineMessage(newMsg);
   }
 
-  // Optimistic local update
-  const nextMsgs = [...loadMessages(chatId), newMsg];
+  const nextMsgs = mergeMessageLists(loadMessages(chatId), [newMsg]);
   saveChatMessages(chatId, nextMsgs);
 
   return nextMsgs;
 }
 
-/** Mark chat as read - updates Firestore */
+/** Mark chat as read - updates individual messages and chat unreadCount in Firestore */
 export async function markChatAsRead(chatId: string, entryNumber: string): Promise<void> {
-  const normalized = entryNumber.trim().toUpperCase();
+  const normalized = normalizeEntry(entryNumber);
 
   try {
-    // Update all unread messages in this chat
-    const messagesQuery = query(
-      collection(db, "messages"),
-      where("chatId", "==", chatId),
-      where("readBy", "array-contains", normalized)
+    const msgsSnap = await getDocs(
+      query(collection(db, "messages"), where("chatId", "==", chatId))
     );
+    const batch = writeBatch(db);
+    let dirty = false;
+    msgsSnap.forEach((d) => {
+      const data = d.data() as Partial<Message>;
+      const readBy = Array.isArray(data.readBy) ? data.readBy : [];
+      if (!readBy.includes(normalized)) {
+        batch.update(d.ref, { readBy: arrayUnion(normalized) });
+        dirty = true;
+      }
+    });
+    if (dirty) await batch.commit();
 
-    // Actually we need to find messages where readBy does NOT contain the user
-    // Firestore doesn't support "not-in" for arrays easily, so we'll update the chat's unreadCount
     const chatRef = doc(db, "chats", chatId);
     const chatSnap = await getDocFromFirestore(chatRef);
-
     if (chatSnap.exists()) {
       const chat = chatSnap.data() as Chat;
-      if ((chat.unreadCount?.[normalized] || 0) > 0) {
-        await setDoc(chatRef, {
-          unreadCount: { ...chat.unreadCount, [normalized]: 0 },
-          lastMessage: {
-            ...chat.lastMessage,
-            readBy: [...(chat.lastMessage.readBy || []), normalized],
-          },
-        }, { merge: true });
+      const lastReadBy = Array.isArray(chat.lastMessage?.readBy) ? chat.lastMessage.readBy : [];
+      if ((chat.unreadCount?.[normalized] || 0) > 0 || !lastReadBy.includes(normalized)) {
+        await setDoc(
+          chatRef,
+          stripUndefined({
+            unreadCount: { ...(chat.unreadCount || {}), [normalized]: 0 },
+            lastMessage: {
+              ...chat.lastMessage,
+              readBy: lastReadBy.includes(normalized) ? lastReadBy : [...lastReadBy, normalized],
+            },
+          }),
+          { merge: true }
+        );
       }
     }
 
@@ -1290,7 +1299,7 @@ export async function deleteChat(chatId: string): Promise<void> {
     // Mark chat as deleted in Firestore (don't actually delete to preserve history)
     await setDoc(doc(db, "chats", chatId), {
       status: "deleted",
-      updatedAt: Timestamp.now()
+      updatedAt: new Date().toISOString(),
     }, { merge: true });
 
     // Remove from local cache
@@ -1401,7 +1410,7 @@ export async function addNotification(notification: Omit<Notification, "id">): P
     }
 
     if (!duplicate) {
-      await setDoc(doc(db, "notifications", newNotification.id), newNotification);
+      await setDoc(doc(db, "notifications", newNotification.id), stripUndefined(newNotification));
     }
 
     return newNotification;
@@ -1765,9 +1774,21 @@ export async function pullChatsFromFirestore(entryNumber: string): Promise<Chat[
 
     const remoteChats: Chat[] = [];
     chatsSnap.forEach((d) => {
-      const data = d.data() as Omit<Chat, "id"> & { id?: string };
+      const data = d.data() as Record<string, unknown>;
       if (!data || !Array.isArray(data.participants)) return;
-      remoteChats.push({ ...data, id: data.id || d.id });
+      if (data.status === "deleted") return;
+      const lm = (data.lastMessage || {}) as Partial<Chat["lastMessage"]>;
+      remoteChats.push({
+        ...(data as Omit<Chat, "id">),
+        id: (data.id as string) || d.id,
+        updatedAt: toIsoString(data.updatedAt),
+        lastMessage: {
+          content: lm.content || "",
+          senderEntryNumber: lm.senderEntryNumber || "",
+          timestamp: toIsoString(lm.timestamp),
+          readBy: Array.isArray(lm.readBy) ? lm.readBy : [],
+        },
+      });
     });
 
     // Hydrate each conversation's messages from Firestore as well.

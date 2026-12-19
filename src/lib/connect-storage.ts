@@ -11,6 +11,8 @@ import {
   sanitizeMessageContent,
   loadChats,
   loadMessages,
+  stripUndefined,
+  toIsoString,
 } from "./storage";
 import { formatExpiryDate, isExpired, getTimeUntilExpiry } from "./connect";
 import { doc, setDoc, collection, getDocs, query, orderBy, limit, where, onSnapshot } from "firebase/firestore";
@@ -109,22 +111,24 @@ const CALLS_COLLECTION = "connect_calls";
 const REQUESTS_COLLECTION = "connect_requests";
 
 /** Sync a single Call to Firestore for cross-device visibility */
-export function syncCallToFirestore(call: Call): void {
+export async function syncCallToFirestore(call: Call): Promise<void> {
   if (typeof navigator !== "undefined" && !navigator.onLine) return;
   try {
-    void setDoc(doc(db, CALLS_COLLECTION, call.id), call, { merge: true }).catch(() => {});
-  } catch {
-    // Ignore when offline or rules restrict
+    await setDoc(doc(db, CALLS_COLLECTION, call.id), stripUndefined(call), { merge: true });
+  } catch (err) {
+    console.error("[Connect] Failed to sync call to Firestore:", err);
   }
 }
 
 /** Sync a JoinRequest to Firestore for cross-device visibility */
-export function syncRequestToFirestore(request: JoinRequest): void {
+export async function syncRequestToFirestore(request: JoinRequest): Promise<void> {
   if (typeof navigator !== "undefined" && !navigator.onLine) return;
   try {
-    void setDoc(doc(db, REQUESTS_COLLECTION, request.id), request, { merge: true }).catch(() => {});
-  } catch {
-    // Ignore when offline or rules restrict
+    await setDoc(doc(db, REQUESTS_COLLECTION, request.id), stripUndefined(request), {
+      merge: true,
+    });
+  } catch (err) {
+    console.error("[Connect] Failed to sync request to Firestore:", err);
   }
 }
 
@@ -141,30 +145,26 @@ export async function pullCallsFromFirestore(): Promise<Call[]> {
       getDocs(callsQuery),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
     ]);
-    if (!snap || snap.empty) return loadCalls();
+    if (!snap) return loadCalls();
 
     const remoteCalls: Call[] = [];
     snap.forEach((d) => {
-      const data = d.data() as Omit<Call, "id"> & { id?: string };
-      remoteCalls.push({ ...data, id: data.id || d.id });
+      const data = d.data() as Record<string, unknown>;
+      remoteCalls.push({
+        ...(data as Omit<Call, "id">),
+        id: (data.id as string) || d.id,
+        createdAt: toIsoString(data.createdAt),
+        updatedAt: toIsoString(data.updatedAt),
+      });
     });
 
-    // Merge: remote wins for same ID, but keep local-only ones
-    const localCalls = loadAllCalls();
-    const byId = new Map<string, Call>();
-    for (const c of localCalls) byId.set(c.id, c);
-    for (const c of remoteCalls) {
-      const existing = byId.get(c.id);
-      if (!existing || new Date(c.updatedAt).getTime() >= new Date(existing.updatedAt).getTime()) {
-        byId.set(c.id, c);
-      }
-    }
-    const merged = Array.from(byId.values()).sort(
+    const merged = remoteCalls.sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
     saveAllCalls(merged);
     return merged;
-  } catch {
+  } catch (err) {
+    console.error("[Connect] Failed to pull calls:", err);
     return loadCalls();
   }
 }
@@ -173,29 +173,64 @@ export async function pullCallsFromFirestore(): Promise<Call[]> {
 export function subscribeCallsRealtime(onUpdate: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   try {
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     const callsQuery = query(
       collection(db, CALLS_COLLECTION),
       orderBy("createdAt", "desc"),
       limit(100)
     );
-    const unsub = onSnapshot(
+    return onSnapshot(
       callsQuery,
-      () => {
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
-          pullCallsFromFirestore().then(() => onUpdate());
-        }, 500);
+      (snapshot) => {
+        const remoteCalls: Call[] = snapshot.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            ...(data as Omit<Call, "id">),
+            id: (data.id as string) || d.id,
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
+        saveAllCalls(remoteCalls);
+        onUpdate();
       },
-      () => {
-        // Silently fall back to localStorage when offline / rules restrict
+      (err) => {
+        console.error("[Connect] Calls listener error:", err);
+        onUpdate();
       }
     );
-    return () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      unsub();
-    };
-  } catch {
+  } catch (err) {
+    console.error("[Connect] Failed to subscribe to calls:", err);
+    return () => {};
+  }
+}
+
+/** Subscribe to real-time JoinRequests updates from Firestore */
+export function subscribeRequestsRealtime(onUpdate: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  try {
+    const reqQuery = query(collection(db, REQUESTS_COLLECTION), limit(200));
+    return onSnapshot(
+      reqQuery,
+      (snapshot) => {
+        const remoteReqs: JoinRequest[] = snapshot.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            ...(data as Omit<JoinRequest, "id">),
+            id: (data.id as string) || d.id,
+            createdAt: toIsoString(data.createdAt),
+            updatedAt: toIsoString(data.updatedAt),
+          };
+        });
+        saveAllRequests(remoteReqs);
+        onUpdate();
+      },
+      (err) => {
+        console.error("[Connect] Requests listener error:", err);
+        onUpdate();
+      }
+    );
+  } catch (err) {
+    console.error("[Connect] Failed to subscribe to requests:", err);
     return () => {};
   }
 }
@@ -467,12 +502,14 @@ export function updateJoinRequest(requestId: string, status: RequestStatus): Joi
       //   - writes to the correct per-user key (sparks_messages_v1_<ENTRY>)
       //   - calls syncChatToFirestore for both the chat doc and the message
       //   - emits a realtime event for cross-tab/browser sync
-      openOrCreateDirectChat({
+      void openOrCreateDirectChat({
         currentUserEntry: call.authorEntryNumber,
         currentUserName: call.authorName,
         targetEntry: request.requesterEntryNumber,
         targetName: request.requesterName,
         initialMessage: `Hey! You've been accepted to join "${call.title}". Let's coordinate!`,
+      }).catch((err) => {
+        console.error("[Connect] Failed to open accepted chat:", err);
       });
     } else if (status === "ignored") {
       addCallNotification({
@@ -626,6 +663,9 @@ export function processExpiredCalls(): { expired: Call[]; halfwayNotified: Call[
 
   if (expired.length > 0 || halfwayNotified.length > 0) {
     saveAllCalls(calls);
+    for (const c of [...expired, ...halfwayNotified]) {
+      void syncCallToFirestore(c);
+    }
   }
 
   return { expired, halfwayNotified };

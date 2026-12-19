@@ -12,6 +12,7 @@ import {
   loadRequestsByRequester,
   processExpiredCalls,
   subscribeCallsRealtime,
+  subscribeRequestsRealtime,
 } from "@/lib/connect-storage";
 import { CallCard, getCategoryMeta, SeatsBarInline } from "@/components/Connect/CallCard";
 import { CallDetail } from "@/components/Connect/CallDetail";
@@ -36,7 +37,7 @@ export default function ConnectPage() {
   const [myRequests, setMyRequests] = useState<JoinRequest[]>([]);
   const unsubCallsRef = useRef<() => void>(() => {});
 
-  // Session + initial load
+  // Session + initial load + Firestore real-time listeners (mounted ONCE)
   useEffect(() => {
     const s = getSession();
     if (!s) {
@@ -45,7 +46,12 @@ export default function ConnectPage() {
     }
     setSession(s);
 
-    // Run expiry processing on page load (reliable server-side check)
+    const hash = window.location.hash.replace("#", "");
+    if (hash === "my-calls" || hash === "my-requests" || hash === "browse") {
+      setTab(hash);
+    }
+
+    // Run expiry processing on page load
     processExpiredCalls();
 
     const categoryParam = searchParams?.get("category") as CallCategory | null;
@@ -55,11 +61,20 @@ export default function ConnectPage() {
 
     // Initial load from localStorage (fast render)
     setCalls(loadActiveCalls());
+    setMyRequests(loadRequestsByRequester(s.entryNumber));
 
-    // Set up real-time Firestore listener for cross-device sync (PRIMARY DATA SOURCE)
-    unsubCallsRef.current = subscribeCallsRealtime(() => {
+    // Set up real-time Firestore listeners (kept alive for page lifetime)
+    const unsubCalls = subscribeCallsRealtime(() => {
       setCalls(loadActiveCalls());
     });
+    const unsubReqs = subscribeRequestsRealtime(() => {
+      setMyRequests(loadRequestsByRequester(s.entryNumber));
+    });
+
+    return () => {
+      unsubCalls();
+      unsubReqs();
+    };
   }, [router, searchParams]);
 
   // Refresh calls on updates + periodic expiry sweep
@@ -83,7 +98,6 @@ export default function ConnectPage() {
       window.removeEventListener("sparks:connect-requests-updated", handler);
       window.removeEventListener("storage", handler);
       clearInterval(sweep);
-      unsubCallsRef.current();
     };
   }, [refreshCalls, session]);
 
