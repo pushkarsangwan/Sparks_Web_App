@@ -344,7 +344,7 @@ export function ChatWindow({
               {otherName}
             </p>
             <p className="text-[11px] text-[var(--accent-secondary)] truncate">
-              {typingUser ? `${typingUser} is typing...` : "Online · 1:1 DM"}
+              {typingUser ? `${typingUser} is typing...` : otherEntry}
             </p>
           </div>
         </button>
