@@ -8,7 +8,6 @@ import {
   EntryAlreadyRegisteredError,
   EntryNameMismatchError,
   getRemoteUserData,
-  getReturningAccount,
   getSession,
   getStoredAccount,
   loginReturningUser,
@@ -25,6 +24,7 @@ export function EntryForm() {
   const router = useRouter();
   const [checkingSession, setCheckingSession] = useState(true);
   const [mode, setMode] = useState<"first-time" | "returning">("first-time");
+  // returningAccount stores the cloud account data when user enters an existing entry number
   const [returningAccount, setReturningAccount] =
     useState<StoredAccount | null>(null);
 
@@ -55,10 +55,20 @@ export function EntryForm() {
       // Session exists - redirect to home
       router.push("/home");
     } else {
-      // No session - check for returning account to pre-fill
-      const returning = getReturningAccount();
-      if (returning) {
-        setReturningAccount(returning);
+      // No session - check for last entry to pre-fill for returning user
+      const lastEntry = localStorage.getItem('sparks_last_entry');
+      if (lastEntry) {
+        const acc = getStoredAccount(lastEntry);
+        if (acc) {
+          setReturningAccount(acc);
+          // Auto-switch to returning mode if we have a returning account
+          setMode("returning");
+          setFormData({
+            name: "",
+            entryNumber: acc.entryNumber,
+            password: "",
+          });
+        }
       }
     }
     setCheckingSession(false);
@@ -71,18 +81,18 @@ export function EntryForm() {
     setDuplicateEntry(null);
     setHasInteracted(false);
     setStatusNotice("");
+    setReturningAccount(null);
   };
 
+  // Switch to returning user mode with a specific entry number
+  // This can be triggered by user typing an existing entry number or by clicking a link
   const switchToReturningFor = (entryNumber: string) => {
     const normalized = entryNumber.trim().toUpperCase();
-    const account = getStoredAccount(normalized) || returningAccount;
 
-    if (!account) return;
-    setReturningAccount(account);
     setMode("returning");
     setFormData({
-      name: account.name,
-      entryNumber: account.entryNumber,
+      name: "",
+      entryNumber: normalized,
       password: "",
     });
     setErrors({ name: "", entryNumber: "", password: "", submit: "" });
@@ -98,21 +108,34 @@ export function EntryForm() {
       const remoteData = await getRemoteUserData(normalizedEntry);
       if (remoteData) {
         setCloudAccountExists(true);
+        // Create a local-looking account object from cloud data for display
+        // Use placeholder password for cloud accounts (actual login uses passwordHash from Firestore)
+        setReturningAccount({
+          name: remoteData.name || '',
+          entryNumber: normalizedEntry,
+          password: '', // Placeholder for cloud accounts
+          joinedAt: remoteData.joinedAt || new Date().toISOString(),
+          lastLogin: remoteData.lastLogin || new Date().toISOString(),
+        });
         setCloudChecking(false);
-        // Auto-switch to Returning User tab
+        // Auto-switch to Returning User tab from first-time mode
         if (mode === "first-time") {
           setStatusNotice(`Account found for ${normalizedEntry}. Please sign in as a returning user.`);
           setTimeout(() => {
-            switchToReturningFor(normalizedEntry);
+            setMode("returning");
+            setFormData(prev => ({ ...prev, name: "" }));
+            setErrors({ name: "", entryNumber: "", password: "", submit: "" });
           }, 500);
         }
       } else {
         setCloudAccountExists(false);
+        setReturningAccount(null);
         setCloudChecking(false);
       }
     } catch {
       setCloudChecking(false);
       setCloudAccountExists(false);
+      setReturningAccount(null);
     }
   };
 
@@ -159,13 +182,21 @@ export function EntryForm() {
         });
 
         // Check cloud for existing account when entry number is complete (11 chars)
-        if (normalizedEntry.length === 11 && !existing) {
-          setCloudChecking(false);
-          setCloudAccountExists(false);
-          checkCloudAccount(normalizedEntry);
+        if (normalizedEntry.length === 11) {
+          if (existing) {
+            // Local account exists - clear cloud data and show duplicate link
+            setCloudChecking(false);
+            setCloudAccountExists(false);
+            setReturningAccount(null);
+          } else {
+            setCloudChecking(false);
+            setCloudAccountExists(false);
+            checkCloudAccount(normalizedEntry);
+          }
         } else if (normalizedEntry.length !== 11) {
           setCloudChecking(false);
           setCloudAccountExists(false);
+          setReturningAccount(null);
         }
       } else {
         setErrors((prev) => ({
@@ -176,13 +207,29 @@ export function EntryForm() {
       }
     } else {
       // Returning user mode
-      if (hasInteracted && field === "password") {
-        const pwCheck = validatePasswordRules(value);
-        setErrors((prev) => ({
-          ...prev,
-          password: pwCheck.error,
-          submit: "",
-        }));
+      if (field === "entryNumber") {
+        // Validate entry number format
+        const validation = validateEntryNumberStrict(value);
+        if (!validation.isValid) {
+          setErrors((prev) => ({ ...prev, entryNumber: validation.error }));
+          return;
+        }
+        setErrors((prev) => ({ ...prev, entryNumber: "", password: "", submit: "" }));
+
+        // Check cloud for existing account to show name
+        const normalizedEntry = value.trim().toUpperCase();
+        checkCloudAccount(normalizedEntry);
+      } else if (field === "password") {
+        if (hasInteracted) {
+          const pwCheck = validatePasswordRules(value);
+          setErrors((prev) => ({
+            ...prev,
+            password: pwCheck.error,
+            submit: "",
+          }));
+        } else {
+          setErrors((prev) => ({ ...prev, password: "", submit: "" }));
+        }
       } else {
         setErrors((prev) => ({ ...prev, password: "", submit: "" }));
       }
@@ -339,13 +386,7 @@ export function EntryForm() {
         </button>
         <button
           type="button"
-          onClick={() => {
-            if (returningAccount) {
-              switchToReturningFor(returningAccount.entryNumber);
-            } else {
-              setStatusNotice("No returning account found. Please register as a new user.");
-            }
-          }}
+          onClick={() => setMode("returning")}
           className={`flex-1 py-2 px-4 text-sm font-medium transition-colors ${
             mode === "returning"
               ? "text-[#991B1B] bg-[#FCD34D] border-b-2 border-[#FCD34D]"
@@ -455,11 +496,32 @@ export function EntryForm() {
               <ArrowRight className="w-4 h-4 stroke-[2.5]" />
               <span>{isSubmitting ? "Entering..." : "Enter Sparks"}</span>
             </button>
+
+            {returningAccount && mode === "first-time" && (
+              <div className="text-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => switchToReturningFor(returningAccount.entryNumber)}
+                  className="text-xs text-[var(--spark-text)] hover:text-[var(--spark-text)] transition-colors cursor-pointer"
+                >
+                  Returning user ({returningAccount.entryNumber})? Sign in
+                </button>
+              </div>
+            )}
           </>
         )}
 
         {mode === "returning" ? (
           <>
+            <div className="text-center pt-1 mb-2">
+              <span className="text-xs text-[var(--fg-muted)]">Signing in as</span>
+              <p className="text-sm font-mono uppercase text-[var(--spark-text)]">{formData.entryNumber}</p>
+              {returningAccount?.name && (
+                <p className="text-xs text-[var(--fg-muted)] mt-0.5">
+                  {returningAccount.name}
+                </p>
+              )}
+            </div>
             <PasswordInput
               value={formData.password}
               onChange={(val) => handleFieldChange("password", val)}
@@ -504,16 +566,6 @@ export function EntryForm() {
               </button>
             </div>
           </>
-        ) : returningAccount ? (
-          <div className="text-center pt-1">
-            <button
-              type="button"
-              onClick={() => switchToReturningFor(returningAccount.entryNumber)}
-              className="text-xs text-[var(--spark-text)] hover:text-[var(--spark-text)] transition-colors cursor-pointer"
-            >
-              Returning user ({returningAccount.entryNumber})? Sign in
-            </button>
-          </div>
         ) : null}
       </form>
     </div>
