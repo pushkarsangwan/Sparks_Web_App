@@ -643,35 +643,41 @@ export async function deleteComment(sparkId: string, commentId: string): Promise
   }
 }
 
-/** Toggle comment like - uses transaction for atomicity */
-export async function toggleCommentLike(sparkId: string, commentId: string, entryNumber: string): Promise<void> {
+/** Toggle comment like - optimized with optimistic update */
+export async function toggleCommentLike(sparkId: string, commentId: string, entryNumber: string): Promise<{ liked: boolean; likesCount: number }> {
   const normalizedEntry = entryNumber.trim().toUpperCase();
   const likeDocRef = doc(db, "comment_likes", `${commentId}_${normalizedEntry}`);
   const commentRef = doc(db, "comments", commentId);
 
   try {
+    // OPTIMISTIC UPDATE: Update localStorage immediately for instant UI feedback
+    const currentComments = loadComments(sparkId);
+    const commentIndex = currentComments.findIndex((c) => c.id === commentId);
+    const alreadyLiked = commentIndex >= 0 && currentComments[commentIndex].likes.includes(normalizedEntry);
+
+    const currentLikes = commentIndex >= 0 ? currentComments[commentIndex].likes || [] : [];
+    const newLikes = alreadyLiked
+      ? currentLikes.filter((l) => l !== normalizedEntry)
+      : [...currentLikes, normalizedEntry];
+    const newLikesCount = newLikes.length;
+
+    // Update localStorage optimistically
+    if (commentIndex >= 0) {
+      const updatedComment: Comment = {
+        ...currentComments[commentIndex],
+        likes: newLikes,
+      };
+      const updatedComments = [...currentComments.slice(0, commentIndex), updatedComment, ...currentComments.slice(commentIndex + 1)];
+      localStorage.setItem(getUserKey(`sparks_comments_v1_global_${sparkId}`), JSON.stringify(updatedComments));
+    }
+
+    // Run transaction - only need to check like doc existence and update comment
     await runTransaction(db, async (transaction) => {
-      // Read the like document and comment document in transaction
       const likeSnap = await transaction.get(likeDocRef);
-      const commentSnap = await transaction.get(commentRef);
-
-      if (!commentSnap.exists()) {
-        throw new Error("Comment not found");
-      }
-
-      const alreadyLiked = likeSnap.exists();
-      const commentData = commentSnap.data() as Comment;
-
-      // Get current likes array
-      const currentLikes = commentData.likes || [];
-
-      // Compute new state
-      const newLikes = alreadyLiked
-        ? currentLikes.filter((l) => l !== normalizedEntry)
-        : [...currentLikes, normalizedEntry];
+      const alreadyExists = likeSnap.exists();
 
       // Write the like document
-      if (alreadyLiked) {
+      if (alreadyExists) {
         transaction.delete(likeDocRef);
       } else {
         transaction.set(likeDocRef, {
@@ -686,6 +692,8 @@ export async function toggleCommentLike(sparkId: string, commentId: string, entr
         likes: newLikes,
       });
     });
+
+    return { liked: !alreadyLiked, likesCount: newLikesCount };
   } catch (err) {
     console.error("Failed to toggle comment like:", err);
     throw new Error("Failed to update like. Please try again.");
