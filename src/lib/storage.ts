@@ -234,13 +234,37 @@ export async function addSpark(
   return newSpark;
 }
 
-/** Toggle spark like - uses transaction for atomicity */
+/** Toggle spark like - uses transaction for atomicity with optimistic UI update */
 export async function toggleSparkLike(sparkId: string, entryNumber: string): Promise<{ liked: boolean; likesCount: number }> {
   const normalizedEntry = entryNumber.trim().toUpperCase();
   const likeDocRef = doc(db, "likes", `${sparkId}_${normalizedEntry}`);
   const sparkRef = doc(db, "posts", sparkId);
 
   try {
+    // OPTIMISTIC UPDATE: Update localStorage immediately for instant UI feedback
+    const currentSparks = loadSparks();
+    const sparkIndex = currentSparks.findIndex((s) => s.id === sparkId);
+    const alreadyLiked = sparkIndex >= 0 && currentSparks[sparkIndex].likes.includes(normalizedEntry);
+
+    const currentLikes = sparkIndex >= 0 ? currentSparks[sparkIndex].likes || [] : [];
+    const newLikes = alreadyLiked
+      ? currentLikes.filter((l) => l !== normalizedEntry)
+      : [...currentLikes, normalizedEntry];
+    const newLikesCount = newLikes.length;
+
+    // Update localStorage optimistically
+    if (sparkIndex >= 0) {
+      const updatedSpark: Spark = {
+        ...currentSparks[sparkIndex],
+        likes: newLikes,
+        updatedAt: new Date().toISOString(),
+      };
+      const updatedSparks = [...currentSparks.slice(0, sparkIndex), updatedSpark, ...currentSparks.slice(sparkIndex + 1)];
+      localStorage.setItem("sparks_posts_v1_global", JSON.stringify(updatedSparks));
+      window.dispatchEvent(new Event("sparks:posts-updated"));
+    }
+
+    // Now perform the Firestore transaction
     return await runTransaction(db, async (transaction) => {
       // Read the like document and spark document in transaction
       const likeSnap = await transaction.get(likeDocRef);
@@ -250,17 +274,7 @@ export async function toggleSparkLike(sparkId: string, entryNumber: string): Pro
         throw new Error("Spark not found");
       }
 
-      const alreadyLiked = likeSnap.exists();
       const sparkData = sparkSnap.data() as Spark;
-
-      // Get current likes array
-      const currentLikes = sparkData.likes || [];
-
-      // Compute new state
-      const newLikes = alreadyLiked
-        ? currentLikes.filter((l) => l !== normalizedEntry)
-        : [...currentLikes, normalizedEntry];
-      const newLikesCount = newLikes.length;
 
       // Write the like document
       if (alreadyLiked) {

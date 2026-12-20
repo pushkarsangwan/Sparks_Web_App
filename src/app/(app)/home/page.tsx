@@ -88,10 +88,15 @@ export default function HomePage() {
     };
   }, [router]);
 
-  const handleLike = useCallback((id: string) => {
+  const handleLike = useCallback(async (id: string) => {
     if (!session) return;
-    toggleSparkLike(id, session.entryNumber);
-    // Real-time listener will update state automatically
+    try {
+      await toggleSparkLike(id, session.entryNumber);
+      // Force refresh from localStorage to get the latest state
+      setSparks(loadSparks());
+    } catch (err) {
+      console.error("Failed to toggle like:", err);
+    }
   }, [session]);
 
   const handleSave = useCallback((id: string) => {
