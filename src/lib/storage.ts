@@ -917,10 +917,10 @@ export async function openOrCreateDirectChat(params: {
 }
 
 /** Subscribe to real-time chats for a user - PRIMARY DATA SOURCE */
-export function subscribeChatsRealtime(entryNumber: string, onUpdate: () => void): () => void {
+export function subscribeChatsRealtime(entryNumber: string | null | undefined, onUpdate: (chats: Chat[]) => void): () => void {
   if (typeof window === "undefined") return () => {};
 
-  const normalized = normalizeEntry(entryNumber);
+  const normalized = normalizeEntry(entryNumber || "");
   if (!normalized) return () => {};
 
   try {
@@ -936,7 +936,8 @@ export function subscribeChatsRealtime(entryNumber: string, onUpdate: () => void
         snapshot.forEach((d) => {
           const data = d.data() as Record<string, unknown>;
           if (!data || !Array.isArray(data.participants)) return;
-          if (data.status === "deleted") return;
+          // Filter out soft-deleted chats
+          if ((data as { status?: string }).status === "deleted") return;
           const lm = (data.lastMessage || {}) as Partial<Chat["lastMessage"]>;
           remoteChats.push({
             ...(data as Omit<Chat, "id">),
@@ -955,12 +956,16 @@ export function subscribeChatsRealtime(entryNumber: string, onUpdate: () => void
           new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
         );
 
-        saveChatsList(remoteChats);
-        onUpdate();
+        // Merge with local and save
+        const local = loadChats();
+        const merged = mergeChatLists(local, remoteChats);
+        saveChatsList(merged);
+        // Return merged chats directly to callback
+        onUpdate(merged);
       },
       (error) => {
         console.error("[Chats] Real-time listener error:", error);
-        onUpdate();
+        onUpdate(loadChats());
       }
     );
 
@@ -1688,6 +1693,29 @@ export function mergeMessageLists(local: Message[], remote: Message[]): Message[
   }
   return Array.from(byId.values()).sort(
     (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+  );
+}
+
+/**
+ * Union two call lists by id (deduped, most recent updatedAt wins).
+ */
+export function mergeCallsLists<T extends { id: string; createdAt: string; updatedAt: string }>(local: T[], remote: T[]): T[] {
+  const byId = new Map<string, T>();
+  for (const c of local) byId.set(c.id, c);
+  for (const c of remote) {
+    const existing = byId.get(c.id);
+    if (!existing) {
+      byId.set(c.id, c);
+      continue;
+    }
+    const existingTs = new Date(existing.updatedAt || 0).getTime();
+    const remoteTs = new Date(c.updatedAt || 0).getTime();
+    if (remoteTs >= existingTs) {
+      byId.set(c.id, c);
+    }
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
 }
 

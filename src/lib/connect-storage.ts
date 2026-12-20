@@ -18,6 +18,13 @@ import { formatExpiryDate, isExpired, getTimeUntilExpiry } from "./connect";
 import { doc, setDoc, collection, getDocs, query, orderBy, limit, where, onSnapshot } from "firebase/firestore";
 import { db } from "./firebase";
 
+// Import merge helper from storage
+import { mergeCallsLists } from "./storage";
+
+/* ---------------------------------------------------------------------------
+ * Helper functions
+ * ------------------------------------------------------------------------- */
+
 /* ---------------------------------------------------------------------------
  * Sparks Connect — LocalStorage Keys
  * ------------------------------------------------------------------------- */
@@ -170,7 +177,7 @@ export async function pullCallsFromFirestore(): Promise<Call[]> {
 }
 
 /** Subscribe to real-time Calls updates from Firestore */
-export function subscribeCallsRealtime(onUpdate: () => void): () => void {
+export function subscribeCallsRealtime(onUpdate: (calls: Call[]) => void): () => void {
   if (typeof window === "undefined") return () => {};
   try {
     const callsQuery = query(
@@ -178,26 +185,42 @@ export function subscribeCallsRealtime(onUpdate: () => void): () => void {
       orderBy("createdAt", "desc"),
       limit(100)
     );
-    return onSnapshot(
+
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const unsub = onSnapshot(
       callsQuery,
       (snapshot) => {
-        const remoteCalls: Call[] = snapshot.docs.map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          return {
-            ...(data as Omit<Call, "id">),
-            id: (data.id as string) || d.id,
-            createdAt: toIsoString(data.createdAt),
-            updatedAt: toIsoString(data.updatedAt),
-          };
-        });
-        saveAllCalls(remoteCalls);
-        onUpdate();
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          const remoteCalls: Call[] = snapshot.docs.map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            return {
+              ...(data as Omit<Call, "id">),
+              id: (data.id as string) || d.id,
+              createdAt: toIsoString(data.createdAt),
+              updatedAt: toIsoString(data.updatedAt),
+            };
+          });
+
+          // Merge with local and filter active calls
+          const localCalls = loadAllCalls();
+          const merged = mergeCallsLists(localCalls, remoteCalls);
+          const activeCalls = merged.filter((c) => c.status !== "deleted");
+          saveAllCalls(activeCalls);
+          onUpdate(activeCalls);
+        }, 300);
       },
       (err) => {
         console.error("[Connect] Calls listener error:", err);
-        onUpdate();
+        onUpdate(loadCalls());
       }
     );
+
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsub();
+    };
   } catch (err) {
     console.error("[Connect] Failed to subscribe to calls:", err);
     return () => {};
@@ -205,30 +228,41 @@ export function subscribeCallsRealtime(onUpdate: () => void): () => void {
 }
 
 /** Subscribe to real-time JoinRequests updates from Firestore */
-export function subscribeRequestsRealtime(onUpdate: () => void): () => void {
+export function subscribeRequestsRealtime(onUpdate: (requests: JoinRequest[]) => void): () => void {
   if (typeof window === "undefined") return () => {};
   try {
     const reqQuery = query(collection(db, REQUESTS_COLLECTION), limit(200));
-    return onSnapshot(
+
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const unsub = onSnapshot(
       reqQuery,
       (snapshot) => {
-        const remoteReqs: JoinRequest[] = snapshot.docs.map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          return {
-            ...(data as Omit<JoinRequest, "id">),
-            id: (data.id as string) || d.id,
-            createdAt: toIsoString(data.createdAt),
-            updatedAt: toIsoString(data.updatedAt),
-          };
-        });
-        saveAllRequests(remoteReqs);
-        onUpdate();
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          const remoteReqs: JoinRequest[] = snapshot.docs.map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            return {
+              ...(data as Omit<JoinRequest, "id">),
+              id: (data.id as string) || d.id,
+              createdAt: toIsoString(data.createdAt),
+              updatedAt: toIsoString(data.updatedAt),
+            };
+          });
+          saveAllRequests(remoteReqs);
+          onUpdate(remoteReqs);
+        }, 300);
       },
       (err) => {
         console.error("[Connect] Requests listener error:", err);
-        onUpdate();
+        onUpdate(loadAllRequests());
       }
     );
+
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsub();
+    };
   } catch (err) {
     console.error("[Connect] Failed to subscribe to requests:", err);
     return () => {};

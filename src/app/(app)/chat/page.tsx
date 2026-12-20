@@ -9,7 +9,10 @@ import {
   startOrOpenSparkChat,
   deleteChat,
   subscribeChatsRealtime,
+  subscribeMessagesRealtime,
+  mergeMessageLists,
 } from "@/lib/storage";
+import { subscribeChatRealtime, emitRealtimeEvent } from "@/lib/realtime";
 import { getSession } from "@/lib/auth";
 import { ChatCard } from "@/components/Chat/ChatCard";
 import { ChatWindow } from "@/components/Chat/ChatWindow";
@@ -27,36 +30,15 @@ export default function ChatPage() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const mountedRef = useRef(true);
-  const unsubFirestoreRef = useRef<() => void>(() => {});
+  const unsubChatsRef = useRef<() => void>(() => {});
+  const unsubMessagesRefs = useRef<Map<string, () => void>>(new Map());
 
-  // Function to load and sync chats for the current session
-  const loadAndSyncChats = useCallback(() => {
-    const currentSession = getSession();
-    if (!currentSession || !mountedRef.current) return;
-
-    const local = loadChats();
-    setChats(local);
-    setLoading(false);
-  }, []);
-
-  // Function to set up Firestore listener for current user
-  const setupFirestoreListener = useCallback((entryNumber: string) => {
-    unsubFirestoreRef.current();
-    setSyncing(true);
-    const unsub = subscribeChatsRealtime(entryNumber, () => {
-      if (mountedRef.current) {
-        setChats(loadChats());
-        setLoading(false);
-        setSyncing(false);
-      }
-    });
-    unsubFirestoreRef.current = unsub;
-  }, []);
-
+  // Handle URL param - select chat when ?chatId= is present
   useEffect(() => {
     if (!chatIdParam) return;
     setSelectedChatId(chatIdParam);
     setIsExpanded(true);
+    // Ensure chats list includes the chat from localStorage
     setChats(loadChats());
   }, [chatIdParam]);
 
@@ -69,37 +51,72 @@ export default function ChatPage() {
     }
     setSession(s);
 
-    // Initial load
-    loadAndSyncChats();
+    // Initial load from localStorage
+    const local = loadChats();
+    setChats(local);
+    setLoading(false);
 
-    // 3. Live Firestore updates for chats
-    setupFirestoreListener(s.entryNumber);
+    // Subscribe to chat list via storage.ts (unified system) - returns merged chats directly
+    unsubChatsRef.current = subscribeChatsRealtime(s.entryNumber, (mergedChats) => {
+      if (!mountedRef.current) return;
+      setChats(mergedChats);
+      setSyncing(false);
+      // Auto-select chat if URL has chatId param
+      if (chatIdParam && mergedChats.some(c => c.id === chatIdParam)) {
+        setSelectedChatId(chatIdParam);
+        setIsExpanded(true);
+      }
+    });
 
-    // 4. Local events (this tab or other tabs in the same browser).
-    const syncLocal = () => setChats(loadChats());
-    window.addEventListener("sparks:chats-updated", syncLocal);
-    window.addEventListener("storage", syncLocal);
+    // Set up message listeners for all chats (keeps local cache warm)
+    const setupMessageListeners = (chatList: Chat[]) => {
+      // Clean up old listeners
+      unsubMessagesRefs.current.forEach(unsub => unsub());
+      unsubMessagesRefs.current.clear();
 
-    // 5. Listen for session changes (user switching accounts in same tab)
+      // Set up listeners for all chats (could limit to recent ones for performance)
+      chatList.forEach(chat => {
+        if (!unsubMessagesRefs.current.has(chat.id)) {
+          const unsub = subscribeMessagesRealtime(chat.id, () => {
+            // Messages updated via real-time listener
+          });
+          unsubMessagesRefs.current.set(chat.id, unsub);
+        }
+      });
+    };
+
+    // Initial setup
+    setupMessageListeners(local);
+
+    // Listen for session changes (user switching accounts in same tab)
     const handleSessionChange = () => {
       const newSession = getSession();
       if (newSession) {
         setSession(newSession);
-        loadAndSyncChats();
-        // Re-establish Firestore listener for new user
-        setupFirestoreListener(newSession.entryNumber);
+        // Re-establish chats listener for new user
+        unsubChatsRef.current();
+        const localNew = loadChats();
+        setChats(localNew);
+        setLoading(false);
+        unsubChatsRef.current = subscribeChatsRealtime(newSession.entryNumber, (merged) => {
+          if (mountedRef.current) {
+            setChats(merged);
+            setSyncing(false);
+            setupMessageListeners(merged);
+          }
+        });
       }
     };
     window.addEventListener("sparks:user-updated", handleSessionChange);
 
     return () => {
       mountedRef.current = false;
-      unsubFirestoreRef.current();
-      window.removeEventListener("sparks:chats-updated", syncLocal);
-      window.removeEventListener("storage", syncLocal);
+      unsubChatsRef.current();
+      unsubMessagesRefs.current.forEach(unsub => unsub());
+      unsubMessagesRefs.current.clear();
       window.removeEventListener("sparks:user-updated", handleSessionChange);
     };
-  }, [router, loadAndSyncChats, setupFirestoreListener]);
+  }, [router, chatIdParam]);
 
   const handleSelectChat = useCallback((chat: Chat) => {
     setSelectedChatId(chat.id);
@@ -165,6 +182,14 @@ export default function ChatPage() {
             onClose={handleCloseChat}
             onDeleteChat={handleDeleteChat}
           />
+          <button
+            type="button"
+            onClick={handleCloseChat}
+            className="md:hidden fixed top-4 left-4 z-50 p-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)] text-[var(--fg)] hover:bg-[var(--surface)] cursor-pointer"
+            aria-label="Back to chats"
+          >
+            ← Back
+          </button>
         </>
       ) : (
         <div className="flex-1 flex overflow-hidden">

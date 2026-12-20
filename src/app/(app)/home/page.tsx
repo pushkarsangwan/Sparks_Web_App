@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Spark, Session } from "@/types/index";
 import { CATEGORIES, SEED_SPARKS } from "@/lib/constants";
-import { loadSparks, toggleSparkLike, toggleSavedSpark, loadSavedSparkIds, startOrOpenSparkChat, appendChatMessage, subscribeSparksRealtime, subscribeChatsRealtime, normalizeEntry } from "@/lib/storage";
+import { loadSparks, toggleSparkLike, toggleSavedSpark, loadSavedSparkIds, startOrOpenSparkChat, appendChatMessage, subscribeSparksRealtime, subscribeChatsRealtime, normalizeEntry, loadChats } from "@/lib/storage";
 import { toast } from "sonner";
 import { getSession } from "@/lib/auth";
 import { SparkCard } from "@/components/Sparks/SparkCard";
@@ -29,6 +29,9 @@ export default function HomePage() {
     return searchParams?.get("category");
   }, [searchParams]);
 
+  // Track if chats listener was set up to avoid re-subscription
+  const chatsUnsubRef = useRef<(() => void) | null>(null);
+
   useEffect(() => {
     const s = getSession();
     if (!s) {
@@ -44,7 +47,15 @@ export default function HomePage() {
     const unsubSparks = subscribeSparksRealtime((merged) => {
       setSparks(merged);
     });
-    const unsubChats = subscribeChatsRealtime(s.entryNumber, () => {});
+
+    // Load and subscribe to chats
+    setChats(loadChats());
+    if (chatsUnsubRef.current) {
+      chatsUnsubRef.current();
+    }
+    chatsUnsubRef.current = subscribeChatsRealtime(s.entryNumber, (mergedChats) => {
+      setChats(mergedChats);
+    });
 
     const settings = loadSettings();
     setHoverZoomEnabled(settings.hoverZoom);
@@ -68,7 +79,10 @@ export default function HomePage() {
 
     return () => {
       unsubSparks();
-      unsubChats();
+      if (chatsUnsubRef.current) {
+        chatsUnsubRef.current();
+        chatsUnsubRef.current = null;
+      }
       window.removeEventListener("sparks:settings-updated", handleSettingsUpdate);
       window.removeEventListener("sparks:user-updated", handleSessionChange);
     };
@@ -96,13 +110,20 @@ export default function HomePage() {
         return;
       }
       try {
+        // Create chat - this writes to Firestore and updates localStorage
         const chat = await startOrOpenSparkChat({
           currentUserEntry: session.entryNumber,
           currentUserName: session.name,
           spark,
         });
+
+        // Update local chat state optimistically
         setChats((prev) => [chat, ...prev.filter((c) => c.id !== chat.id)]);
-        router.push(`/chat?chatId=${encodeURIComponent(chat.id)}`);
+
+        // Navigate after a short delay (debounce time) to let the real-time listener sync
+        setTimeout(() => {
+          router.push(`/chat?chatId=${encodeURIComponent(chat.id)}`);
+        }, 350);
       } catch (err) {
         console.error("[SwipeToChat] Failed to open chat:", err);
         toast.error(err instanceof Error ? err.message : "Could not open chat. Please try again.");

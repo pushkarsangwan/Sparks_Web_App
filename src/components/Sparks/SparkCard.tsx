@@ -66,7 +66,7 @@ export function SparkCard({
   const [saved, setSaved] = useState(isSaved ?? loadSavedSparkIds().includes(spark.id));
   const isLiked = spark.likes.includes(currentEntryNumber);
   const categoryObj = CATEGORIES.find((c) => c.name === spark.category);
-  const [dragX, setDragX] = useState(0);
+  const [dragXState, setDragXState] = useState(0);
   const [heartFlash, setHeartFlash] = useState(false);
   const [isHoverFocused, setIsHoverFocused] = useState(false);
   const [settingEnabled, setSettingEnabled] = useState(true);
@@ -102,6 +102,7 @@ export function SparkCard({
   const didDrag = useRef(false);
   const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [dragX, setDragX] = useState(0);
   const [isHovered, setIsHovered] = useState(false);
 
   useEffect(() => {
@@ -221,10 +222,13 @@ export function SparkCard({
     if (dragStartX.current === null || dragStartY.current === null) return;
     const deltaX = clientX - dragStartX.current;
     const deltaY = clientY - dragStartY.current;
+
+    // Lock axis after 8px so vertical scrolling never triggers swipe-to-chat
     if (isHorizontalSwipe.current === null && (Math.abs(deltaX) > 8 || Math.abs(deltaY) > 8)) {
       isHorizontalSwipe.current = Math.abs(deltaX) > Math.abs(deltaY);
     }
     if (!isHorizontalSwipe.current) return;
+
     didDrag.current = true;
     const clamped = deltaX > 0 ? Math.min(deltaX, 104) : Math.max(deltaX, -80);
     currentDragX.current = clamped;

@@ -64,11 +64,11 @@ export default function ConnectPage() {
     setMyRequests(loadRequestsByRequester(s.entryNumber));
 
     // Set up real-time Firestore listeners (kept alive for page lifetime)
-    const unsubCalls = subscribeCallsRealtime(() => {
-      setCalls(loadActiveCalls());
+    const unsubCalls = subscribeCallsRealtime((activeCalls) => {
+      setCalls(activeCalls);
     });
-    const unsubReqs = subscribeRequestsRealtime(() => {
-      setMyRequests(loadRequestsByRequester(s.entryNumber));
+    const unsubReqs = subscribeRequestsRealtime((requests) => {
+      setMyRequests(requests.filter((r) => r.requesterEntryNumber === s.entryNumber));
     });
 
     return () => {
