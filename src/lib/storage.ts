@@ -264,20 +264,15 @@ export async function toggleSparkLike(sparkId: string, entryNumber: string): Pro
       window.dispatchEvent(new Event("sparks:posts-updated"));
     }
 
-    // Now perform the Firestore transaction
-    return await runTransaction(db, async (transaction) => {
-      // Read the like document and spark document in transaction
+    // Run transaction - only need to check like doc existence and update spark
+    const session = getSessionSafe();
+
+    await runTransaction(db, async (transaction) => {
       const likeSnap = await transaction.get(likeDocRef);
-      const sparkSnap = await transaction.get(sparkRef);
-
-      if (!sparkSnap.exists()) {
-        throw new Error("Spark not found");
-      }
-
-      const sparkData = sparkSnap.data() as Spark;
+      const alreadyExists = likeSnap.exists();
 
       // Write the like document
-      if (alreadyLiked) {
+      if (alreadyExists) {
         transaction.delete(likeDocRef);
       } else {
         transaction.set(likeDocRef, {
@@ -287,42 +282,35 @@ export async function toggleSparkLike(sparkId: string, entryNumber: string): Pro
         });
       }
 
-      // Update the spark document with new likes array (count is derived from array length)
+      // Update the spark document with new likes array
       transaction.update(sparkRef, {
         likes: newLikes,
         updatedAt: new Date().toISOString(),
       });
-
-      // Prepare notification data (execute outside transaction)
-      const shouldNotify = sparkData.authorEntryNumber !== normalizedEntry;
-      const authorEntryNumber = sparkData.authorEntryNumber;
-      const sparkTitle = sparkData.title;
-      const actorName = (getSessionSafe()?.name) || normalizedEntry;
-
-      return {
-        liked: !alreadyLiked,
-        likesCount: newLikesCount,
-        shouldNotify,
-        authorEntryNumber,
-        sparkTitle,
-        actorName
-      };
-    }).then(async (result) => {
-      // Send notification outside transaction
-      if (result.shouldNotify) {
-        await addNotification({
-          type: "like",
-          recipientEntryNumber: result.authorEntryNumber,
-          actorEntryNumber: normalizedEntry,
-          actorName: result.actorName,
-          sparkId,
-          callTitle: result.sparkTitle,
-          createdAt: new Date().toISOString(),
-          read: false,
-        });
-      }
-      return { liked: result.liked, likesCount: result.likesCount };
     });
+
+    // Send notification async (fire-and-forget)
+    if (!alreadyLiked && session?.name) {
+      // Re-fetch spark to get author info (needed for notification)
+      const sparkSnap = await getDocFromFirestore(sparkRef);
+      if (sparkSnap.exists()) {
+        const sparkData = sparkSnap.data() as Spark;
+        if (sparkData.authorEntryNumber !== normalizedEntry) {
+          void addNotification({
+            type: "like",
+            recipientEntryNumber: sparkData.authorEntryNumber,
+            actorEntryNumber: normalizedEntry,
+            actorName: session.name,
+            sparkId,
+            callTitle: sparkData.title,
+            createdAt: new Date().toISOString(),
+            read: false,
+          });
+        }
+      }
+    }
+
+    return { liked: !alreadyLiked, likesCount: newLikesCount };
   } catch (err) {
     console.error("Failed to toggle like:", err);
     throw new Error("Failed to update like. Please try again.");
