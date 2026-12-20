@@ -1,6 +1,8 @@
 import { Session, User } from '../types/index';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from './firebase';
+import { getStorageInstance } from './firebase';
+import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import { propagateUserProfileChange } from './storage';
 
 const SESSION_KEY = 'sparks_session';
@@ -819,6 +821,81 @@ export function resetLocalAuth(): void {
   // Dispatch event to notify other components of session change
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('sparks:user-updated'));
+  }
+}
+
+/**
+ * Upload an image (avatar or cover) to Firebase Storage and return the download URL.
+ * Handles base64 data URLs by converting to Blob first.
+ */
+export async function uploadProfileImage(
+  imageBase64: string,
+  entryNumber: string,
+  type: 'avatar' | 'cover'
+): Promise<string> {
+  if (typeof window === 'undefined') return imageBase64;
+
+  try {
+    const normalizedEntry = entryNumber.trim().toUpperCase();
+    const storage = getStorageInstance();
+
+    // Parse the data URL to get the file type
+    const matches = imageBase64.match(/^data:(image\/[a-zA-Z0-9+]+);base64,(.+)$/);
+    if (!matches) {
+      console.warn('Invalid image data URL format');
+      return imageBase64;
+    }
+
+    const mimeType = matches[1];
+    const base64Data = matches[2];
+
+    // Convert base64 to Blob
+    const byteCharacters = atob(base64Data);
+    const byteArrays = [];
+    const chunkSize = 8192;
+
+    for (let i = 0; i < byteCharacters.length; i += chunkSize) {
+      const chunk = byteCharacters.slice(i, i + chunkSize);
+      const byteArray = new Uint8Array(chunk.length);
+      for (let j = 0; j < chunk.length; j++) {
+        byteArray[j] = chunk.charCodeAt(j);
+      }
+      byteArrays.push(byteArray);
+    }
+
+    const blob = new Blob(byteArrays, { type: mimeType });
+
+    // Create storage reference
+    const imageRef = ref(storage, `profiles/${normalizedEntry}/${type}/${Date.now()}`);
+
+    // Upload the file with metadata
+    const metadata = {
+      contentType: mimeType,
+    };
+
+    await uploadBytes(imageRef, blob, metadata);
+
+    // Get the download URL
+    const downloadURL = await getDownloadURL(imageRef);
+    return downloadURL;
+  } catch (err) {
+    console.warn('Failed to upload profile image:', err);
+    return imageBase64; // Return original if upload fails
+  }
+}
+
+/**
+ * Delete an old profile image from Firebase Storage.
+ */
+export async function deleteProfileImage(url: string): Promise<void> {
+  if (typeof window === 'undefined') return;
+
+  try {
+    const storage = getStorageInstance();
+    const imageRef = ref(storage, url);
+    await deleteObject(imageRef);
+  } catch {
+    // Ignore errors (file may not exist)
   }
 }
 

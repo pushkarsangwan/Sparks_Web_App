@@ -10,6 +10,8 @@ import {
   getPublicProfile,
   fetchRemoteProfile,
   updateUserProfile,
+  uploadProfileImage,
+  deleteProfileImage,
   PublicProfile,
 } from "@/lib/auth";
 import { loadSparks, loadSavedSparkIds, deleteSpark } from "@/lib/storage";
@@ -254,12 +256,51 @@ export default function ProfilePage() {
     if (!session || !viewUser) return;
     setSavingProfile(true);
     try {
-      updateUserProfile(session.entryNumber, {
+      // Upload images if they are new base64 data URLs
+      const updates: { name: string; bio: string; avatarUrl?: string; coverUrl?: string } = {
         name: editName.trim() || viewUser.name,
         bio: editBio.trim(),
-        avatarUrl: editAvatar || "",
-        coverUrl: editCover || "",
-      });
+      };
+
+      // Only include avatarUrl if we have a new image to upload
+      if (editAvatar && editAvatar !== (viewUser.avatarUrl || null)) {
+        if (editAvatar.startsWith('data:')) {
+          // Upload the image to Firebase Storage
+          const uploadedUrl = await uploadProfileImage(editAvatar, session.entryNumber, 'avatar');
+          if (uploadedUrl !== editAvatar) {
+            // Delete old image if exists
+            if (viewUser.avatarUrl && viewUser.avatarUrl !== (session.avatarUrl || '')) {
+              await deleteProfileImage(viewUser.avatarUrl);
+            }
+            updates.avatarUrl = uploadedUrl;
+          } else {
+            updates.avatarUrl = editAvatar;
+          }
+        } else {
+          updates.avatarUrl = editAvatar;
+        }
+      }
+
+      // Only include coverUrl if we have a new image to upload
+      if (editCover && editCover !== (viewUser.coverUrl || null)) {
+        if (editCover.startsWith('data:')) {
+          // Upload the image to Firebase Storage
+          const uploadedUrl = await uploadProfileImage(editCover, session.entryNumber, 'cover');
+          if (uploadedUrl !== editCover) {
+            // Delete old image if exists
+            if (viewUser.coverUrl && viewUser.coverUrl !== (session.coverUrl || '')) {
+              await deleteProfileImage(viewUser.coverUrl);
+            }
+            updates.coverUrl = uploadedUrl;
+          } else {
+            updates.coverUrl = editCover;
+          }
+        } else {
+          updates.coverUrl = editCover;
+        }
+      }
+
+      updateUserProfile(session.entryNumber, updates);
       setBanner("updated");
       setShowEditModal(false);
     } catch (err) {
@@ -350,7 +391,7 @@ export default function ProfilePage() {
         </div>
 
         <div className="px-5 pb-5">
-          <div className="flex items-end justify-between -mt-9">
+          <div className="flex items-end justify-between -mt-9 z-10">
             <div className="relative">
               <div className="rounded-full ring-4 ring-[var(--bg-elevated)]">
                 <Avatar name={user.name} src={user.avatarUrl} size="xl" />
@@ -359,7 +400,7 @@ export default function ProfilePage() {
 
             {/* Actions */}
             {isOwnProfile ? (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 z-10">
                 <Button variant="secondary" size="sm" onClick={openEditModal}>
                   <Pencil className="w-3.5 h-3.5 mr-1.5" />
                   <span>Edit Profile</span>
