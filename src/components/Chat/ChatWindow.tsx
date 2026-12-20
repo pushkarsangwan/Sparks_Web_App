@@ -333,34 +333,21 @@ export function ChatWindow({
     <section aria-label={`Chat with ${otherName}`} className={containerClasses}>
       {/* Header */}
       <header className="px-4 py-3 border-b border-[var(--border)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Back to chats"
-              className="md:hidden p-1.5 -ml-1 rounded-lg text-[var(--fg-secondary)] hover:bg-[var(--surface)] cursor-pointer"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => onOpenProfile?.(otherEntry, otherName)}
-            className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
-          >
-            <Avatar name={otherName} size="sm" />
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-[var(--fg)] truncate">
-                {otherName}
-              </p>
-              <p className="text-[11px] text-[var(--accent-secondary)] truncate">
-                {typingUser ? `${typingUser} is typing...` : "Online · 1:1 DM"}
-              </p>
-            </div>
-          </button>
-        </div>
-
+        <button
+          type="button"
+          onClick={() => onOpenProfile?.(otherEntry, otherName)}
+          className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
+        >
+          <Avatar name={otherName} size="sm" />
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-[var(--fg)] truncate">
+              {otherName}
+            </p>
+            <p className="text-[11px] text-[var(--accent-secondary)] truncate">
+              {typingUser ? `${typingUser} is typing...` : "Online · 1:1 DM"}
+            </p>
+          </div>
+        </button>
         <div className="flex items-center gap-1">
           {isOffline && (
             <span
@@ -488,7 +475,7 @@ export function ChatWindow({
               >
                 {!isMine && <Avatar name={msg.senderName} size="xs" />}
 
-                {/* Desktop 3-dots menu button (in front of own messages) */}
+                {/* 3-dots menu button (in front of own messages) */}
                 {isMine && (
                   <div className="relative self-center">
                     <button
@@ -500,7 +487,7 @@ export function ChatWindow({
                         );
                       }}
                       aria-label="Message options"
-                      className="hidden sm:inline-flex opacity-0 group-hover/msg:opacity-100 focus:opacity-100 p-1 rounded-full text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface)] transition-opacity cursor-pointer"
+                      className="inline-flex sm:opacity-0 sm:group-hover/msg:opacity-100 sm:focus:opacity-100 p-1 rounded-full text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--surface)] transition-opacity cursor-pointer"
                     >
                       <MoreVertical className="w-3.5 h-3.5" />
                     </button>

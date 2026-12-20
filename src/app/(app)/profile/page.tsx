@@ -50,6 +50,7 @@ export default function ProfilePage() {
   const [isOwnProfile, setIsOwnProfile] = useState(true);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
   const [showEditModal, setShowEditModal] = useState(false);
+  const [userSparks, setUserSparks] = useState<Spark[]>([]);
 
   // Edit-profile form state
   const [editName, setEditName] = useState("");
@@ -105,11 +106,14 @@ export default function ProfilePage() {
   useEffect(() => {
     loadProfile();
     const sync = () => loadProfile();
+    const syncSparks = () => setBanner("updated"); // Trigger re-render of userSparks
     window.addEventListener("sparks:user-updated", sync);
     window.addEventListener("storage", sync);
+    window.addEventListener("sparks:posts-updated", syncSparks);
     return () => {
       window.removeEventListener("sparks:user-updated", sync);
       window.removeEventListener("storage", sync);
+      window.removeEventListener("sparks:posts-updated", syncSparks);
     };
   }, [loadProfile]);
 
@@ -142,11 +146,13 @@ export default function ProfilePage() {
     };
   }, [entryParam, isOwnProfile, viewUser?.name]);
 
-  const userSparks = useMemo(() => {
-    if (!viewUser) return [];
-    return loadSparks()
+  // Update userSparks state when viewUser changes or when posts are updated
+  useEffect(() => {
+    if (!viewUser) return;
+    const updates = loadSparks()
       .filter((s) => s.authorEntryNumber.toUpperCase() === viewUser.entryNumber.toUpperCase())
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    setUserSparks(updates);
   }, [viewUser, banner]);
 
   const savedSparks = useMemo(() => {
@@ -391,24 +397,34 @@ export default function ProfilePage() {
         </div>
 
         <div className="px-5 pb-5">
-          <div className="flex items-end justify-between -mt-9 z-10">
+          <div className="flex items-end justify-between -mt-9 z-10 px-1">
             <div className="relative">
               <div className="rounded-full ring-4 ring-[var(--bg-elevated)]">
                 <Avatar name={user.name} src={user.avatarUrl} size="xl" />
               </div>
             </div>
 
-            {/* Actions */}
+            {/* Actions - smaller buttons, better aligned for mobile */}
             {isOwnProfile ? (
-              <div className="flex items-center gap-2 z-10">
-                <Button variant="secondary" size="sm" onClick={openEditModal}>
-                  <Pencil className="w-3.5 h-3.5 mr-1.5" />
-                  <span>Edit Profile</span>
-                </Button>
-                <Button variant="primary" size="sm" onClick={() => router.push("/studio")}>
-                  <Sparkles className="w-3.5 h-3.5 mr-1.5" />
-                  <span>Spark Studio</span>
-                </Button>
+              <div className="flex flex-col items-end gap-1.5 z-10">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={openEditModal}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)] bg-[var(--surface)] px-2 py-1 rounded-[var(--radius-md)] transition-colors cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    <span>Edit Profile</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => router.push("/studio")}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-white bg-[var(--spark-gold)] px-2 py-1 rounded-[var(--radius-md)] hover:bg-[var(--primary-glow)] transition-colors cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>Studio</span>
+                  </button>
+                </div>
               </div>
             ) : (
               <Button
@@ -419,7 +435,7 @@ export default function ProfilePage() {
                   router.push("/chat");
                 }}
               >
-                <MessageSquare className="w-3.5 h-3.5 mr-1.5" />
+                <MessageSquare className="w-3.5 h-3.5 mr-1" />
                 <span>Message</span>
               </Button>
             )}

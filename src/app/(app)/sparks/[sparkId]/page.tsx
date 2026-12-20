@@ -92,11 +92,21 @@ export default function SparkDetailPage() {
     return getPublicProfile(spark.authorEntryNumber);
   }, [spark]);
 
-  const handleLike = useCallback(() => {
+  const handleLike = useCallback(async () => {
     if (!spark || !session) return;
-    toggleSparkLike(spark.id, session.entryNumber);
-    const updated = loadSparks().find((sp) => sp.id === spark.id);
-    if (updated) setSpark(updated);
+    try {
+      await toggleSparkLike(spark.id, session.entryNumber);
+      // Update local spark state from localStorage (has the optimistic update)
+      const updated = loadSparks().find((sp) => sp.id === spark.id);
+      if (updated) {
+        setSpark(updated);
+        setEditTitle(updated.title);
+        setEditBody(updated.body);
+        setEditCategory(updated.category);
+      }
+    } catch (err) {
+      console.error("Failed to toggle like:", err);
+    }
   }, [spark, session]);
 
   const handleSave = useCallback(() => {

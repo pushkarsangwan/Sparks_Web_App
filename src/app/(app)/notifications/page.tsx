@@ -10,6 +10,7 @@ import {
   markNotificationAsRead,
   markAllNotificationsAsRead,
   deleteNotification,
+  deleteAllNotifications,
   subscribeNotificationsRealtime,
 } from "@/lib/storage";
 import type { Notification } from "@/types/index";
@@ -83,6 +84,15 @@ export default function NotificationsPage() {
     deleteNotification(id);
     // Real-time listener will update state
   }, []);
+
+  const handleDeleteAll = useCallback(() => {
+    if (notifications.length === 0) return;
+    if (window.confirm("Delete all notifications? This cannot be undone.")) {
+      deleteAllNotifications();
+      setNotifications([]);
+      toast.success("All notifications deleted");
+    }
+  }, [notifications.length]);
 
   // Handle Accept/Ignore for join requests directly from notification
   const handleAcceptRequest = useCallback(
@@ -243,6 +253,14 @@ export default function NotificationsPage() {
               </button>
             </>
           )}
+          <button
+            type="button"
+            onClick={handleDeleteAll}
+            className="inline-flex items-center gap-1 text-xs text-[var(--fg-muted)] hover:text-[var(--error)] transition-colors cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Delete All</span>
+          </button>
         </div>
       </div>
 

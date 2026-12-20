@@ -192,7 +192,8 @@ function notifyNotificationsUpdated(): void {
 // SPARKS (posts collection) - Firestore-first
 // ============================================================
 
-const SPARKS_LISTENERS = new Map<string, () => void>();
+// Track pending like operations to avoid redundant re-renders
+const pendingLikes = new Set<string>();
 
 /** Add a Spark - writes to Firestore FIRST, then local cache updated via listener */
 export async function addSpark(
@@ -241,7 +242,6 @@ export async function toggleSparkLike(sparkId: string, entryNumber: string): Pro
   const sparkRef = doc(db, "posts", sparkId);
 
   try {
-    // OPTIMISTIC UPDATE: Update localStorage immediately for instant UI feedback
     const currentSparks = loadSparks();
     const sparkIndex = currentSparks.findIndex((s) => s.id === sparkId);
     const alreadyLiked = sparkIndex >= 0 && currentSparks[sparkIndex].likes.includes(normalizedEntry);
@@ -252,21 +252,27 @@ export async function toggleSparkLike(sparkId: string, entryNumber: string): Pro
       : [...currentLikes, normalizedEntry];
     const newLikesCount = newLikes.length;
 
-    // Update localStorage optimistically
+    // OPTIMISTIC UPDATE: Update localStorage immediately for instant UI feedback
+    // Track this like as pending so real-time listener can skip redundant update
+    const pendingLikeKey = `${sparkId}_${normalizedEntry}`;
+    if (!alreadyLiked) {
+      pendingLikes.add(pendingLikeKey);
+    }
+
     if (sparkIndex >= 0) {
       const updatedSpark: Spark = {
         ...currentSparks[sparkIndex],
         likes: newLikes,
-        updatedAt: new Date().toISOString(),
       };
-      const updatedSparks = [...currentSparks.slice(0, sparkIndex), updatedSpark, ...currentSparks.slice(sparkIndex + 1)];
+      const updatedSparks = [...currentSparks];
+      updatedSparks[sparkIndex] = updatedSpark;
       localStorage.setItem("sparks_posts_v1_global", JSON.stringify(updatedSparks));
-      window.dispatchEvent(new Event("sparks:posts-updated"));
+      // Notify subscribers immediately for instant UI feedback
+      sparkSubscribers.forEach((cb) => cb(updatedSparks));
     }
 
-    // Run transaction - only need to check like doc existence and update spark
+    // Run transaction - update Firestore
     const session = getSessionSafe();
-
     await runTransaction(db, async (transaction) => {
       const likeSnap = await transaction.get(likeDocRef);
       const alreadyExists = likeSnap.exists();
@@ -289,29 +295,31 @@ export async function toggleSparkLike(sparkId: string, entryNumber: string): Pro
       });
     });
 
+    // Remove from pending after transaction completes
+    pendingLikes.delete(pendingLikeKey);
+
     // Send notification async (fire-and-forget)
-    if (!alreadyLiked && session?.name) {
-      // Re-fetch spark to get author info (needed for notification)
-      const sparkSnap = await getDocFromFirestore(sparkRef);
-      if (sparkSnap.exists()) {
-        const sparkData = sparkSnap.data() as Spark;
-        if (sparkData.authorEntryNumber !== normalizedEntry) {
-          void addNotification({
-            type: "like",
-            recipientEntryNumber: sparkData.authorEntryNumber,
-            actorEntryNumber: normalizedEntry,
-            actorName: session.name,
-            sparkId,
-            callTitle: sparkData.title,
-            createdAt: new Date().toISOString(),
-            read: false,
-          });
-        }
+    // No need to re-fetch - we have all the data we need locally (author info is in spark)
+    if (!alreadyLiked && session?.name && sparkIndex >= 0) {
+      const spark = currentSparks[sparkIndex];
+      if (spark.authorEntryNumber !== normalizedEntry) {
+        void addNotification({
+          type: "like",
+          recipientEntryNumber: spark.authorEntryNumber,
+          actorEntryNumber: normalizedEntry,
+          actorName: session.name,
+          sparkId,
+          callTitle: spark.title,
+          createdAt: new Date().toISOString(),
+          read: false,
+        });
       }
     }
 
     return { liked: !alreadyLiked, likesCount: newLikesCount };
   } catch (err) {
+    // Clean up pending like on error
+    pendingLikes.delete(`${sparkId}_${normalizedEntry}`);
     console.error("Failed to toggle like:", err);
     throw new Error("Failed to update like. Please try again.");
   }
@@ -383,18 +391,80 @@ export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): ()
             normalizeSparkDoc(d.id, d.data() as Record<string, unknown>)
           );
 
+          // Sort the remote sparks by createdAt
           remoteSparks.sort(
             (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
           );
+
+          // Check if this update is for a pending like operation
+          // by comparing likes arrays (the only thing that changes during optimistic update)
+          const localSparks = loadSparks();
+          const localById = new Map(localSparks.map((s) => [s.id, s]));
+
+          // Check for removed sparks first
+          for (const local of localSparks) {
+            if (!remoteSparks.find((r) => r.id === local.id)) {
+              // Spark was deleted, need to update
+              // Remote Firestore is the authoritative source of truth
+              if (remoteSparks.length > 0) {
+                try {
+                  localStorage.setItem("sparks_posts_v1_global", JSON.stringify(remoteSparks));
+                } catch {
+                  // Ignore storage errors
+                }
+                window.dispatchEvent(new Event("sparks:posts-updated"));
+                sparkSubscribers.forEach((cb) => cb(remoteSparks));
+              }
+              return;
+            }
+          }
+
+          // Check for any changes in the data
+          let hasChanges = false;
+          const remoteById = new Map(remoteSparks.map((s) => [s.id, s]));
+          for (const [id, remote] of remoteById) {
+            const local = localById.get(id);
+            if (!local) {
+              hasChanges = true;
+              break;
+            }
+
+            // Check if this spark has a pending like that matches
+            const hasPendingLike = [...pendingLikes].some((key) => key.startsWith(`${id}_`));
+
+            if (hasPendingLike) {
+              // Pending like - check if likes match (if not, there are other changes)
+              if (local.likes.length !== remote.likes.length) {
+                hasChanges = true;
+                break;
+              }
+              // Likes match the pending update, no need to update
+            } else {
+              // No pending like - check for other changes
+              if (
+                local.likes.length !== remote.likes.length ||
+                local.commentsCount !== remote.commentsCount ||
+                local.sharesCount !== remote.sharesCount
+              ) {
+                hasChanges = true;
+                break;
+              }
+            }
+          }
+
+          // If no changes detected, skip the update (we already have the latest data from optimistic update)
+          if (!hasChanges) {
+            return;
+          }
 
           // Remote Firestore is the authoritative source of truth (so deletes & counts sync!)
           if (remoteSparks.length > 0 || !snapshot.metadata.fromCache) {
             try {
               localStorage.setItem("sparks_posts_v1_global", JSON.stringify(remoteSparks));
-              window.dispatchEvent(new Event("sparks:posts-updated"));
             } catch {
               // Ignore storage errors
             }
+            window.dispatchEvent(new Event("sparks:posts-updated"));
             sparkSubscribers.forEach((cb) => cb(remoteSparks));
           }
         },
@@ -1595,6 +1665,32 @@ export async function deleteNotificationByRequestId(requestId: string): Promise<
   const notifs = loadNotifications();
   const updated = notifs.filter((n) => n.requestId !== requestId);
   saveNotificationsLocal(updated);
+}
+
+/** Delete all notifications for the current user */
+export async function deleteAllNotifications(): Promise<void> {
+  try {
+    const entry = getCurrentEntryNumber();
+    if (!entry) return;
+
+    const notifsQuery = query(
+      collection(db, "notifications"),
+      where("recipientEntryNumber", "==", entry)
+    );
+    const snap = await getDocs(notifsQuery);
+    if (snap.empty) return;
+
+    const batch = writeBatch(db);
+    snap.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  } catch (err) {
+    console.error("Failed to delete all notifications:", err);
+  }
+
+  // Optimistic local update - clear all notifications
+  const entry = getCurrentEntryNumber();
+  if (!entry) return;
+  saveNotificationsLocal([]);
 }
 
 // ============================================================

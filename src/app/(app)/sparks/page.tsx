@@ -93,8 +93,8 @@ export default function SparksPage() {
     if (!session) return;
     try {
       await toggleSparkLike(id, session.entryNumber);
-      // Force refresh from localStorage to get the latest state
-      setSparks(loadSparks());
+      // The optimistic update + subscriber notification handles UI update
+      // No need to manually refresh - the event listener will catch the Firestore sync
     } catch (err) {
       console.error("Failed to toggle like:", err);
     }

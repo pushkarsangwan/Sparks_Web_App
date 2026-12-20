@@ -285,7 +285,6 @@ export default function ChatPage() {
                               {unread > 9 ? "9+" : unread}
                             </span>
                           )}
-                          <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-green-500 border-2 border-[var(--bg-elevated)]" />
                         </div>
                         {!isExpanded && (
                           <div className="min-w-0 flex-1 text-left overflow-hidden">
