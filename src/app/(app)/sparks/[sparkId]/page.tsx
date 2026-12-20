@@ -208,7 +208,6 @@ export default function SparkDetailPage() {
             name={spark.authorName}
             src={authorProfile?.avatarUrl || spark.authorAvatarUrl}
             size="sm"
-            online
           />
           <div className="text-left min-w-0">
             <h3 className="text-sm font-semibold text-[var(--fg)] truncate">

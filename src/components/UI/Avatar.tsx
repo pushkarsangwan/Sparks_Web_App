@@ -4,7 +4,6 @@ interface AvatarProps {
   name: string;
   src?: string;
   size?: "xs" | "sm" | "md" | "lg" | "xl";
-  online?: boolean;
   className?: string;
 }
 
@@ -43,7 +42,6 @@ export function Avatar({
   name,
   src,
   size = "md",
-  online = false,
   className = "",
 }: AvatarProps) {
   return (
@@ -69,12 +67,6 @@ export function Avatar({
           <span aria-label={name}>{getInitials(name)}</span>
         )}
       </div>
-      {online && (
-        <span
-          aria-label="Online"
-          className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[var(--accent-secondary)] ring-2 ring-[var(--bg-elevated)]"
-        />
-      )}
     </div>
   );
 }

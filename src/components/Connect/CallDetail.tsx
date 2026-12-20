@@ -237,7 +237,7 @@ export function CallDetail({ callId, session, onClose }: CallDetailProps) {
         {/* Header */}
         <div className="px-5 py-4 border-b border-[var(--border)] flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <Avatar name={call.authorName} src={call.authorAvatarUrl} size="sm" online />
+            <Avatar name={call.authorName} src={call.authorAvatarUrl} size="sm" />
             <div className="min-w-0">
               <p className="text-sm font-semibold text-[var(--fg)] truncate">
                 {isCreator ? "You" : call.authorName}
@@ -555,7 +555,7 @@ export function CallDetail({ callId, session, onClose }: CallDetailProps) {
                             className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-[var(--surface)] border border-[var(--border)] px-3 py-2.5"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <Avatar name={req.requesterName} src={req.requesterAvatarUrl} size="xs" online />
+                              <Avatar name={req.requesterName} src={req.requesterAvatarUrl} size="xs" />
                               <div className="min-w-0">
                                 <p className="text-xs font-semibold text-[var(--fg)] truncate">
                                   {req.requesterName}

@@ -353,7 +353,7 @@ export default function ProfilePage() {
           <div className="flex items-end justify-between -mt-9">
             <div className="relative">
               <div className="rounded-full ring-4 ring-[var(--bg-elevated)]">
-                <Avatar name={user.name} src={user.avatarUrl} size="xl" online />
+                <Avatar name={user.name} src={user.avatarUrl} size="xl" />
               </div>
             </div>
 

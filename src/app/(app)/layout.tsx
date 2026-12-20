@@ -347,7 +347,6 @@ export default function AppLayout({
                   name={displayName}
                   src={session?.avatarUrl}
                   size="sm"
-                  online
                 />
                 {!collapsed && (
                   <div className="min-w-0">
@@ -433,7 +432,6 @@ export default function AppLayout({
               name={displayName}
               src={session?.avatarUrl}
               size="xs"
-              online
             />
           </Link>
         </div>

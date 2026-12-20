@@ -338,7 +338,7 @@ export function SparkCard({
                   }}
                   className="flex items-center gap-2 min-w-0 hover:opacity-90 cursor-pointer"
                 >
-                  <Avatar name={spark.authorName} src={authorAvatar} size="sm" online />
+                  <Avatar name={spark.authorName} src={authorAvatar} size="sm" />
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-[var(--fg)] truncate font-[family-name:var(--font-space-grotesk)]">
                       {spark.authorName}
@@ -547,7 +547,7 @@ export function SparkCard({
               }}
               className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-90 cursor-pointer"
             >
-              <Avatar name={spark.authorName} src={authorAvatar} size="sm" online />
+              <Avatar name={spark.authorName} src={authorAvatar} size="sm" />
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-[var(--fg)] truncate font-[family-name:var(--font-space-grotesk)]">
                   {spark.authorName}

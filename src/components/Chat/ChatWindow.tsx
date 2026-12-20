@@ -349,7 +349,7 @@ export function ChatWindow({
             onClick={() => onOpenProfile?.(otherEntry, otherName)}
             className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
           >
-            <Avatar name={otherName} size="sm" online />
+            <Avatar name={otherName} size="sm" />
             <div className="min-w-0">
               <p className="text-sm font-semibold text-[var(--fg)] truncate">
                 {otherName}

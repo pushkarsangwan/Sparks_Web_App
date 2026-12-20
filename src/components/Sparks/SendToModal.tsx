@@ -147,7 +147,7 @@ export function SendToModal({ spark, currentSession, onClose, onSend }: SendToMo
                   : "bg-[var(--surface)] border border-[var(--border)] hover:border-primary/30 hover:bg-[var(--bg-elevated)]"
               } cursor-pointer`}
             >
-              <Avatar name={spark.authorName} src={spark.authorAvatarUrl} size="md" online={selectedChatId === `author-${spark.authorEntryNumber}`} />
+              <Avatar name={spark.authorName} src={spark.authorAvatarUrl} size="md" />
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
                   <p className="text-sm font-medium text-[var(--fg)] truncate">{spark.authorName}</p>
@@ -199,7 +199,7 @@ export function SendToModal({ spark, currentSession, onClose, onSend }: SendToMo
                         : "bg-[var(--surface)] border border-[var(--border)] hover:border-primary/30 hover:bg-[var(--bg-elevated)]"
                     } cursor-pointer`}
                   >
-                    <Avatar name={otherName} src={otherAvatar} size="md" online={isSelected} />
+                    <Avatar name={otherName} src={otherAvatar} size="md" />
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">

@@ -83,7 +83,7 @@ export function ChatCard({
           : "border-[var(--border)] hover:border-[var(--border-hover)]"
       }`}
     >
-      <Avatar name={otherName} src={otherAvatar} size="md" online />
+      <Avatar name={otherName} src={otherAvatar} size="md" />
 
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-2">
