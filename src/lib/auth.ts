@@ -14,7 +14,7 @@ export const PASSWORD_MAX_LENGTH = 128;
 
 // Official department codes (2 characters each)
 export const VALID_DEPARTMENT_CODES = [
-  'CS', 'AI', 'ME', 'CH', 'CE', 'ES', 'EP', 'DA', 'EE', 'IC', 'MM', 'BM', 'CY', 'HS', 'MA', 'PH'
+  'CS', 'AI', 'ME', 'CH', 'CE', 'ES', 'EP', 'DA', 'EE', 'IC', 'MM', 'BM', 'CY', 'HS', 'MA', 'PH', 'MC'
 ] as const;
 
 export type DepartmentCode = typeof VALID_DEPARTMENT_CODES[number];
@@ -112,11 +112,11 @@ export interface EntryValidationResult {
 /**
  * Validates an entry number against the strict institutional format:
  * - Digits 1-4: Entry year (e.g., 2025) - 4 digits
- * - Digits 5-6: Department code (CS, AI, ME, CH, CE, ES, EP, DA, EE, IC, MM, BM, CY, HS, MA, PH) - 2 letters
+ * - Digits 5-6: Department code (CS, AI, ME, CH, CE, ES, EP, DA, EE, IC, MM, BM, CY, HS, MA, PH, MC) - 2 letters
  * - Digit 7: Program letter (B=B.Tech, M=M.Tech, S=M.Sc/B.Sc, Z=Ph.D) - 1 letter
  * - Digits 8-11: Roll number - 4 digits
  * Total: 11 characters
- * Format: ^\d{4}(CS|AI|ME|CH|CE|ES|EP|DA|EE|IC|MM|BM|CY|HS|MA|PH)[BMSZ]\d{4}$
+ * Format: ^\d{4}(CS|AI|ME|CH|CE|ES|EP|DA|EE|IC|MM|BM|CY|HS|MA|PH|MC)[BMSZ]\d{4}$
  */
 export function validateEntryNumberStrict(entryNumber: string): { isValid: boolean; error: string } {
   const trimmed = entryNumber.trim().toUpperCase();
@@ -145,7 +145,7 @@ export function validateEntryNumberStrict(entryNumber: string): { isValid: boole
   if (!VALID_DEPARTMENT_CODES.includes(deptPart as DepartmentCode)) {
     return {
       isValid: false,
-      error: 'Characters 5-6 must be a valid department code (CS, AI, ME, CH, CE, ES, EP, DA, EE, IC, MM, BM, CY, HS, MA, PH)'
+      error: 'Characters 5-6 must be a valid department code (CS, AI, ME, CH, CE, ES, EP, DA, EE, IC, MM, BM, CY, HS, MA, PH, MC)'
     };
   }
 
