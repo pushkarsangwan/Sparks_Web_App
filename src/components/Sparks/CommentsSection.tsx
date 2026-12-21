@@ -177,7 +177,7 @@ export function CommentsSection({
                           type="button"
                           onClick={() => handleDelete(comment.id)}
                           aria-label="Delete comment"
-                          className="sm:opacity-0 sm:group-hover/comment:opacity-100 p-1 rounded text-[var(--fg-muted)] hover:text-[var(--error)] transition-all cursor-pointer shrink-0"
+                          className="opacity-100 md:opacity-0 md:group-hover/comment:opacity-100 p-1 rounded text-[var(--fg-muted)] hover:text-[var(--error)] transition-all cursor-pointer shrink-0"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>

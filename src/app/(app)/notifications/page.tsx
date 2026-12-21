@@ -355,7 +355,7 @@ export default function NotificationsPage() {
                 </button>
                 {/* Action buttons for join-request notifications (show for all join-requests with requestId) */}
                 {notification.type === "join-request" && notification.requestId && (
-                  <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
                     <button
                       type="button"
                       onClick={(e) => handleAcceptRequest(notification, e)}
@@ -380,7 +380,7 @@ export default function NotificationsPage() {
                 <button
                   type="button"
                   onClick={(e) => handleDelete(notification.id, e)}
-                  className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 p-1 rounded text-[var(--fg-muted)] hover:text-[var(--error)] hover:bg-[var(--surface)] transition-all cursor-pointer"
+                  className="absolute top-2 right-2 opacity-100 md:opacity-0 md:group-hover:opacity-100 p-1 rounded text-[var(--fg-muted)] hover:text-[var(--error)] hover:bg-[var(--surface)] transition-all cursor-pointer"
                   aria-label="Delete notification"
                 >
                   <Trash2 className="w-4 h-4" />
