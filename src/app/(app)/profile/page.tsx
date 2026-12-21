@@ -14,6 +14,7 @@ import {
   deleteProfileImage,
   PublicProfile,
   subscribeUserRealtime,
+  updateSession,
 } from "@/lib/auth";
 import { loadSparks, loadSavedSparkIds, deleteSpark } from "@/lib/storage";
 import { Avatar } from "@/components/UI/Avatar";
@@ -129,8 +130,7 @@ export default function ProfilePage() {
         setViewUser(updatedProfile);
       }
       // Always update session for the current user
-      setSession({
-        ...session,
+      updateSession({
         name: updatedProfile.name,
         avatarUrl: updatedProfile.avatarUrl,
         coverUrl: updatedProfile.coverUrl,
@@ -139,7 +139,31 @@ export default function ProfilePage() {
     });
 
     return () => unsub();
-  }, [session, isOwnProfile]);
+  }, [session?.entryNumber, isOwnProfile]);
+
+  // Subscribe to other user's profile changes when viewing their profile
+  const otherEntryParam = entryParam ? decodeURIComponent(entryParam).toUpperCase() : null;
+  useEffect(() => {
+    if (!otherEntryParam || isOwnProfile) return;
+
+    const localProfile = getPublicProfile(otherEntryParam);
+    if (!localProfile) return;
+
+    const unsub = subscribeUserRealtime(otherEntryParam, (updatedProfile) => {
+      setViewUser((prev) => {
+        if (!prev) return prev;
+        return {
+          entryNumber: prev.entryNumber,
+          name: updatedProfile.name,
+          avatarUrl: updatedProfile.avatarUrl,
+          coverUrl: updatedProfile.coverUrl,
+          bio: updatedProfile.bio,
+        };
+      });
+    });
+
+    return () => unsub();
+  }, [otherEntryParam, isOwnProfile]);
 
   // If the viewed account isn't registered in this browser (its display name
   // only lives in Firestore), hydrate the profile asynchronously. The entry
@@ -151,11 +175,11 @@ export default function ProfilePage() {
     if (local) return;
     let cancelled = false;
     fetchRemoteProfile(normalized).then((remote) => {
-      if (cancelled || !remote) return;
+      if (!remote) return;
       setViewUser((prev) =>
         prev && prev.entryNumber.toUpperCase() === normalized
           ? {
-              ...prev,
+              entryNumber: prev.entryNumber,
               name: remote.name || prev.name,
               avatarUrl: remote.avatarUrl ?? prev.avatarUrl,
               coverUrl: remote.coverUrl ?? prev.coverUrl,
