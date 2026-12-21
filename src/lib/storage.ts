@@ -440,11 +440,14 @@ export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): ()
               }
               // Likes match the pending update, no need to update
             } else {
-              // No pending like - check for other changes
+              // No pending like - check for other changes (title, body, category, counts)
               if (
                 local.likes.length !== remote.likes.length ||
                 local.commentsCount !== remote.commentsCount ||
-                local.sharesCount !== remote.sharesCount
+                local.sharesCount !== remote.sharesCount ||
+                local.title !== remote.title ||
+                local.body !== remote.body ||
+                local.category !== remote.category
               ) {
                 hasChanges = true;
                 break;
@@ -555,6 +558,11 @@ export async function updateSpark(
     if (nextCategory) updateData.category = nextCategory;
 
     await setDoc(sparkRef, stripUndefined(updateData), { merge: true });
+
+    // Dispatch event to notify other tabs/devices
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("sparks:posts-updated"));
+    }
 
     // Local cache updated via listener
     return { ...spark, ...updateData } as Spark;
@@ -1688,8 +1696,8 @@ export async function deleteAllNotifications(): Promise<void> {
   }
 
   // Optimistic local update - clear all notifications
-  const entry = getCurrentEntryNumber();
-  if (!entry) return;
+  const currentEntry = getCurrentEntryNumber();
+  if (!currentEntry) return;
   saveNotificationsLocal([]);
 }
 
@@ -1701,11 +1709,13 @@ export function propagateUserProfileChange(params: {
   entryNumber: string;
   name?: string;
   avatarUrl?: string;
+  bio?: string;
+  coverUrl?: string;
 }): void {
   if (typeof window === "undefined") return;
-  const { entryNumber, name, avatarUrl } = params;
+  const { entryNumber, name, avatarUrl, bio, coverUrl } = params;
   const normalized = entryNumber.trim().toUpperCase();
-  if (!normalized || (!name && avatarUrl === undefined)) return;
+  if (!normalized || (!name && avatarUrl === undefined && bio === undefined && coverUrl === undefined)) return;
 
   // Only update local cache for immediate UI feedback
   // Firestore documents will be updated via their respective real-time listeners
@@ -1749,8 +1759,10 @@ export function propagateUserProfileChange(params: {
     // Ignore
   }
 
+  // Dispatch events for other tabs to pick up changes
   window.dispatchEvent(new Event("sparks:posts-updated"));
   window.dispatchEvent(new Event("sparks:notifications-updated"));
+  window.dispatchEvent(new Event("sparks:user-updated"));
 }
 
 // ============================================================

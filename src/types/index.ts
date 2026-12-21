@@ -2,6 +2,8 @@ export interface User {
   entryNumber: string;
   name: string;
   avatarUrl?: string;
+  coverUrl?: string;
+  bio?: string;
   batch?: string;
   department?: string;
   stats: { postsCount: number; followersCount: number; followingCount: number };

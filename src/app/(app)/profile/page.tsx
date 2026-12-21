@@ -13,6 +13,7 @@ import {
   uploadProfileImage,
   deleteProfileImage,
   PublicProfile,
+  subscribeUserRealtime,
 } from "@/lib/auth";
 import { loadSparks, loadSavedSparkIds, deleteSpark } from "@/lib/storage";
 import { Avatar } from "@/components/UI/Avatar";
@@ -116,6 +117,29 @@ export default function ProfilePage() {
       window.removeEventListener("sparks:posts-updated", syncSparks);
     };
   }, [loadProfile]);
+
+  // Subscribe to real-time user profile updates for cross-device sync
+  // This ensures profile pic/name changes sync across all devices
+  useEffect(() => {
+    if (!session) return;
+
+    const unsub = subscribeUserRealtime(session.entryNumber, (updatedProfile) => {
+      // Only update viewUser if we're viewing our own profile
+      if (isOwnProfile) {
+        setViewUser(updatedProfile);
+      }
+      // Always update session for the current user
+      setSession({
+        ...session,
+        name: updatedProfile.name,
+        avatarUrl: updatedProfile.avatarUrl,
+        coverUrl: updatedProfile.coverUrl,
+        bio: updatedProfile.bio,
+      });
+    });
+
+    return () => unsub();
+  }, [session, isOwnProfile]);
 
   // If the viewed account isn't registered in this browser (its display name
   // only lives in Firestore), hydrate the profile asynchronously. The entry
@@ -399,7 +423,7 @@ export default function ProfilePage() {
         <div className="px-5 pb-5">
           <div className="flex items-end justify-between -mt-9 z-10 px-1">
             <div className="relative">
-              <div className="rounded-full ring-4 ring-[var(--bg-elevated)]">
+              <div className="rounded-full ring-4 ring-[var(--bg-elevated)] z-20">
                 <Avatar name={user.name} src={user.avatarUrl} size="xl" />
               </div>
             </div>

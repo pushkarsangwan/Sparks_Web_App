@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState, useCallback } from "react";
 import {
-  ArrowLeft,
   Check,
   CheckCheck,
   Clock,
@@ -260,21 +259,28 @@ export function ChatWindow({
     e?.preventDefault();
     if (!draft.trim() && !pendingMedia) return;
 
+    // Capture values before clearing for the async operation
+    const contentToSend = draft;
+    const mediaToSend = pendingMedia;
+    const replyToSend = replyingTo;
+
+    // Clear draft immediately for better UX (before async operation)
+    setDraft("");
+    setPendingMedia(null);
+    setReplyingTo(null);
+    setShowEmoji(false);
+    setError("");
+
     try {
       await appendChatMessage({
         chatId: chat.id,
         senderEntryNumber: currentEntryNumber,
         senderName: currentUserName,
-        content: draft,
-        mediaUrl: pendingMedia?.url,
-        mediaType: pendingMedia?.type,
-        replyTo: replyingTo || undefined,
+        content: contentToSend,
+        mediaUrl: mediaToSend?.url,
+        mediaType: mediaToSend?.type,
+        replyTo: replyToSend || undefined,
       });
-      setDraft("");
-      setPendingMedia(null);
-      setReplyingTo(null);
-      setShowEmoji(false);
-      setError("");
       emitRealtimeEvent({
         type: "typing:stop",
         chatId: chat.id,

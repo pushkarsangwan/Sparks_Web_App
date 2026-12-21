@@ -1,5 +1,5 @@
 import { Session, User } from '../types/index';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { db } from './firebase';
 import { getStorageInstance } from './firebase';
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
@@ -756,13 +756,15 @@ export function updateUserProfile(
   if (updates.coverUrl !== undefined) sessionUpdates.coverUrl = updates.coverUrl;
   const updated = updateSession(sessionUpdates);
 
-  // Propagate the new name/avatar to denormalised copies (Sparks, comments,
+  // Propagate the new name/avatar/bio/cover to denormalised copies (Sparks, comments,
   // chats, messages, notifications) so cards/threads show it immediately.
-  if (cleanName !== undefined || updates.avatarUrl !== undefined) {
+  if (cleanName !== undefined || updates.avatarUrl !== undefined || updates.bio !== undefined || updates.coverUrl !== undefined) {
     propagateUserProfileChange({
       entryNumber: normalized,
       name: cleanName,
       avatarUrl: updates.avatarUrl,
+      bio: updates.bio,
+      coverUrl: updates.coverUrl,
     });
   }
 
@@ -933,6 +935,73 @@ export async function syncAccountToCloud(
   } catch (err) {
     console.warn('syncAccountToCloud failed:', err);
     return false;
+  }
+}
+
+/**
+ * Subscribe to real-time user document changes for cross-device sync.
+ * When a user updates their profile (name, avatar, cover, bio),
+ * this listener updates the local cache and notifies other tabs.
+ * Returns an unsubscribe function.
+ */
+export function subscribeUserRealtime(
+  entryNumber: string,
+  onUpdate: (profile: PublicProfile) => void
+): () => void {
+  if (typeof window === "undefined") return () => {};
+
+  const normalized = entryNumber.trim().toUpperCase();
+  if (!normalized) return () => {};
+
+  try {
+    const userRef = doc(db, "users", normalized);
+
+    const unsub = onSnapshot(
+      userRef,
+      (snapshot) => {
+        if (!snapshot.exists()) return;
+
+        const data = snapshot.data() as User;
+        const profile: PublicProfile = {
+          entryNumber: normalized,
+          name: (data.name || "").trim() || normalized,
+          avatarUrl: data.avatarUrl,
+          coverUrl: data.coverUrl,
+          bio: data.bio,
+          joinedAt: data.createdAt,
+        };
+
+        // Update local cache
+        cacheProfile(normalized, profile);
+
+        // Update stored accounts for current user
+        const accounts = getStoredAccounts();
+        if (accounts[normalized]) {
+          accounts[normalized] = {
+            ...accounts[normalized],
+            name: profile.name,
+            avatarUrl: profile.avatarUrl,
+            coverUrl: profile.coverUrl,
+            bio: profile.bio,
+          };
+          saveStoredAccounts(accounts);
+        }
+
+        // Dispatch event for other tabs
+        window.dispatchEvent(new Event("sparks:user-updated"));
+
+        // Notify subscriber
+        onUpdate(profile);
+      },
+      (error) => {
+        console.warn("[Auth] User profile listener error:", error);
+      }
+    );
+
+    return unsub;
+  } catch (error) {
+    console.error("[Auth] Failed to subscribe to user realtime:", error);
+    return () => {};
   }
 }
 
