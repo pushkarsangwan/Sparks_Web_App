@@ -174,23 +174,13 @@ export default function ChatPage() {
     <div className="h-full flex flex-col">
       {/* Mobile: if detail view shown, show it instead of list */}
       {isMobile && selectedChat ? (
-        <>
-          <ChatWindow
-            chat={selectedChat}
-            currentEntryNumber={session.entryNumber}
-            currentUserName={session.name}
-            onClose={handleCloseChat}
-            onDeleteChat={handleDeleteChat}
-          />
-          <button
-            type="button"
-            onClick={handleCloseChat}
-            className="md:hidden fixed top-4 left-4 z-50 p-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)] text-[var(--fg)] hover:bg-[var(--surface)] cursor-pointer"
-            aria-label="Back to chats"
-          >
-            ← Back
-          </button>
-        </>
+        <ChatWindow
+          chat={selectedChat}
+          currentEntryNumber={session.entryNumber}
+          currentUserName={session.name}
+          onClose={handleCloseChat}
+          onDeleteChat={handleDeleteChat}
+        />
       ) : (
         <div className="flex-1 flex overflow-hidden">
           {/* Chat List - Collapsible Sidebar */}

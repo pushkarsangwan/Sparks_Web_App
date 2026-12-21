@@ -233,14 +233,14 @@ export default function NotificationsPage() {
 
   return (
     <div className="space-y-4 pb-24">
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
         <h2 className="text-xl font-semibold text-[var(--fg)] font-[family-name:var(--font-space-grotesk)]">
           Notifications
         </h2>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3">
           {unreadCount > 0 && (
             <>
-              <span className="text-xs text-[var(--accent)] font-medium">
+              <span className="text-xs text-[var(--accent)] font-medium whitespace-nowrap">
                 {unreadCount} unread
               </span>
               <button
@@ -249,7 +249,7 @@ export default function NotificationsPage() {
                 className="inline-flex items-center gap-1 text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] transition-colors cursor-pointer"
               >
                 <CheckCheck className="w-3.5 h-3.5" />
-                Mark all read
+                <span className="hidden sm:inline">Mark all read</span>
               </button>
             </>
           )}
@@ -259,7 +259,7 @@ export default function NotificationsPage() {
             className="inline-flex items-center gap-1 text-xs text-[var(--fg-muted)] hover:text-[var(--error)] transition-colors cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>Delete All</span>
+            <span className="hidden sm:inline">Delete All</span>
           </button>
         </div>
       </div>

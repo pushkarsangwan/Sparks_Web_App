@@ -68,21 +68,26 @@ export function CommentsSection({
       }
     })();
 
+    // Capture draft content before clearing for the async operation
+    const contentToSend = draft;
+
+    // Clear draft immediately for better UX (before async operation)
+    setDraft("");
+    setError("");
+
     try {
       const created = await addComment({
         sparkId,
         authorEntryNumber: currentEntryNumber,
         authorName: currentUserName,
         authorAvatarUrl: sessionAvatar,
-        content: draft,
+        content: contentToSend,
       });
 
       if (!created) {
         setError("Could not post the comment. Try again.");
         return;
       }
-      setDraft("");
-      setError("");
       // Comments will update via real-time listener
     } catch {
       setError("Could not post the comment. Try again.");
@@ -172,7 +177,7 @@ export function CommentsSection({
                           type="button"
                           onClick={() => handleDelete(comment.id)}
                           aria-label="Delete comment"
-                          className="opacity-0 group-hover/comment:opacity-100 p-1 rounded text-[var(--fg-muted)] hover:text-[var(--error)] transition-all cursor-pointer shrink-0"
+                          className="sm:opacity-0 sm:group-hover/comment:opacity-100 p-1 rounded text-[var(--fg-muted)] hover:text-[var(--error)] transition-all cursor-pointer shrink-0"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
