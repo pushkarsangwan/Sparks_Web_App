@@ -835,6 +835,78 @@ export function getAllPublicProfiles(): Record<string, PublicProfile> {
 }
 
 /**
+ * Fetch all users from Firestore for operator management.
+ * Returns a Record keyed by entry number with user data including role and banned status.
+ * This ensures operators see ALL registered users, not just local ones.
+ */
+export async function getAllUsersFromFirestore(): Promise<Record<string, PublicProfile & { banned?: boolean }>> {
+  if (typeof window === 'undefined') return {};
+
+  const directory: Record<string, PublicProfile & { banned?: boolean }> = {};
+
+  try {
+    const usersQuery = query(collection(db, 'users'));
+    const snap = await getDocs(usersQuery);
+
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as User & { banned?: boolean };
+      const entry = docSnap.id;
+      directory[entry] = {
+        entryNumber: entry,
+        name: (data.name || '').trim() || entry,
+        avatarUrl: data.avatarUrl,
+        coverUrl: data.coverUrl,
+        bio: data.bio,
+        role: resolveRole(entry, data.role),
+        joinedAt: data.createdAt,
+        banned: data.banned || false,
+      };
+    });
+  } catch (err) {
+    console.warn('getAllUsersFromFirestore failed:', err);
+  }
+
+  // Merge with local accounts (local wins for display name, but keep Firestore role/banned)
+  const accounts = getStoredAccounts();
+  for (const [entry, acc] of Object.entries(accounts)) {
+    if (directory[entry]) {
+      directory[entry] = {
+        ...directory[entry],
+        name: acc.name,
+        avatarUrl: acc.avatarUrl || directory[entry].avatarUrl,
+        coverUrl: acc.coverUrl || directory[entry].coverUrl,
+        bio: acc.bio || directory[entry].bio,
+        joinedAt: acc.joinedAt || directory[entry].joinedAt,
+      };
+    } else {
+      directory[entry] = {
+        entryNumber: acc.entryNumber || entry,
+        name: acc.name,
+        avatarUrl: acc.avatarUrl,
+        coverUrl: acc.coverUrl,
+        bio: acc.bio,
+        role: resolveRole(entry, acc.role),
+        joinedAt: acc.joinedAt,
+        banned: false,
+      };
+    }
+  }
+
+  // Also merge with profile cache for any additional data
+  const cache = getProfileCache();
+  for (const [entry, prof] of Object.entries(cache)) {
+    if (!directory[entry]) {
+      directory[entry] = {
+        ...prof,
+        banned: false,
+      };
+    }
+  }
+
+  return directory;
+}
+
+/**
  * Offline-safe cache of profiles fetched from Firestore `users/<entry>`.
  * Lets other users' display names/avatars resolve even when their account
  * was created on a different browser.

@@ -14,7 +14,7 @@ import {
   subscribeNotificationsRealtime,
 } from "@/lib/storage";
 import type { Notification } from "@/types/index";
-import { Bell, Heart, MessageCircle, Sparkles, Trash2, CheckCheck, UserPlus, UserMinus, Shield, Clock, Check, X } from "lucide-react";
+import { Bell, Heart, MessageCircle, Sparkles, Trash2, CheckCheck, UserPlus, UserMinus, Shield, Clock, Check, X, UserCheck } from "lucide-react";
 import {
   updateJoinRequest,
   loadCallById,
@@ -80,6 +80,9 @@ export default function NotificationsPage() {
       } else if (notification.type === "account-banned") {
         // Route to login/profile - account is banned
         router.push("/");
+      } else if (notification.type === "role-change") {
+        // Route to profile page to see new role
+        router.push("/profile");
       }
     },
     [router, session]
@@ -206,6 +209,8 @@ export default function NotificationsPage() {
         return <CheckCheck className="w-4 h-4" />;
       case "account-banned":
         return <Shield className="w-4 h-4" />;
+      case "role-change":
+        return <UserCheck className="w-4 h-4" />;
       default:
         return <Bell className="w-4 h-4" />;
     }
@@ -235,6 +240,8 @@ export default function NotificationsPage() {
         return "text-[var(--success)]";
       case "account-banned":
         return "text-[var(--error)]";
+      case "role-change":
+        return "text-[var(--success)]";
       default:
         return "text-[var(--fg-muted)]";
     }
@@ -335,6 +342,8 @@ export default function NotificationsPage() {
                 ? "approved deletion of your Spark"
                 : notification.type === "account-banned"
                 ? "your account has been suspended"
+                : notification.type === "role-change"
+                ? "promoted you to Admin"
                 : "sent a notification";
 
             // Title to display

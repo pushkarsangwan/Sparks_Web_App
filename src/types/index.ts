@@ -93,7 +93,7 @@ export interface Notification {
   recipientEntryNumber: string;
   type: 'like' | 'comment' | 'follow' | 'message' | 'mention' | 'join-request' | 'request-accepted' | 'request-ignored' | 'call-expired'
     /* Moderation notifications (operator/admin actions) */
-    | 'spark-edited' | 'deletion-request' | 'deletion-approved' | 'account-banned';
+    | 'spark-edited' | 'deletion-request' | 'deletion-approved' | 'account-banned' | 'role-change';
   actorEntryNumber: string;
   actorName: string;
   actorAvatarUrl?: string;

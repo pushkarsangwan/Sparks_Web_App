@@ -3,7 +3,7 @@
 import { useEffect, useState, useMemo, useCallback, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { CATEGORIES } from "@/lib/constants";
-import { Spark, Session } from "@/types/index";
+import { Spark, Session, UserRole } from "@/types/index";
 import {
   getSession,
   clearSession,
@@ -45,6 +45,7 @@ interface ProfileUser {
   coverUrl?: string;
   bio?: string;
   joinedAt?: string;
+  role?: UserRole;
 }
 
 export default function ProfilePage() {
@@ -92,6 +93,7 @@ export default function ProfilePage() {
         coverUrl: other?.coverUrl,
         bio: other?.bio,
         joinedAt: other?.joinedAt,
+        role: other?.role,
       });
       setIsOwnProfile(false);
     } else {
@@ -103,6 +105,7 @@ export default function ProfilePage() {
         coverUrl: self?.coverUrl || s.coverUrl,
         bio: self?.bio || s.bio,
         joinedAt: self?.joinedAt || s.joinedAt,
+        role: self?.role || s.role,
       });
       setIsOwnProfile(true);
     }
@@ -161,6 +164,7 @@ export default function ProfilePage() {
           avatarUrl: updatedProfile.avatarUrl,
           coverUrl: updatedProfile.coverUrl,
           bio: updatedProfile.bio,
+          role: updatedProfile.role,
         };
       });
     });
@@ -188,6 +192,7 @@ export default function ProfilePage() {
               coverUrl: remote.coverUrl ?? prev.coverUrl,
               bio: remote.bio ?? prev.bio,
               joinedAt: remote.joinedAt ?? prev.joinedAt,
+              role: remote.role,
             }
           : prev
       );

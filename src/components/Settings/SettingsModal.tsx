@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useCallback } from "react";
 import { X, Settings as SettingsIcon, Shield, Crown, Users, Bell, Search, Trash2, UserCheck, UserX, ShieldCheck, ShieldAlert, ArrowLeft, ArrowRight } from "lucide-react";
 import { SettingsSection } from "./SettingsSection";
-import { getCurrentUserRole, getAllPublicProfiles, setUserRole, setEntryBlocked, deleteUserAccount, getSession } from "@/lib/auth";
+import { getCurrentUserRole, getAllPublicProfiles, getAllUsersFromFirestore, setUserRole, setEntryBlocked, deleteUserAccount, getSession } from "@/lib/auth";
 import { addNotification } from "@/lib/storage";
 import { Session, UserRole } from "@/types/index";
 
@@ -31,34 +31,86 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<OperatorTab>('promote');
   const [searchQuery, setSearchQuery] = useState("");
   const [showUsers, setShowUsers] = useState(false);
+  const [firestoreUsers, setFirestoreUsers] = useState<Record<string, UserProfileData>>({});
+  const [loadingUsers, setLoadingUsers] = useState(false);
 
   useEffect(() => {
     setMounted(true);
     setSession(getSession());
   }, []);
 
-  if (!mounted) return null;
-  if (!open) return null;
+  // Fetch all users from Firestore when modal opens (for operators)
+  useEffect(() => {
+    if (!mounted || !open) return;
 
-  const role = session ? getCurrentUserRole() : 'user';
-  const isOperator = role === 'operator';
+    const role = session ? getCurrentUserRole() : 'user';
+    if (role !== 'operator') return;
 
-  // Get all profiles from localStorage + cache (client-side only)
+    let cancelled = false;
+    setLoadingUsers(true);
+
+    getAllUsersFromFirestore().then((users) => {
+      if (!cancelled) {
+        setFirestoreUsers(users);
+        setLoadingUsers(false);
+      }
+    }).catch(() => {
+      if (!cancelled) setLoadingUsers(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mounted, open, session]);
+
+  // Get all profiles from localStorage + cache + Firestore (client-side only)
   const getAllProfiles = useCallback(() => {
     if (typeof window === 'undefined') return {};
     const cache = getProfileCache();
     const combined: Record<string, UserProfileData> = {};
-    // Get stored accounts from localStorage
+
+    // Start with Firestore users (authoritative for role/banned)
+    for (const [entry, prof] of Object.entries(firestoreUsers)) {
+      combined[entry] = { ...prof };
+    }
+
+    // Merge with profile cache
+    for (const [entry, prof] of Object.entries(cache)) {
+      if (!combined[entry]) {
+        combined[entry] = { ...prof };
+      } else {
+        // Cache might have better display name
+        combined[entry] = {
+          ...combined[entry],
+          name: prof.name || combined[entry].name,
+          avatarUrl: prof.avatarUrl || combined[entry].avatarUrl,
+          coverUrl: prof.coverUrl || combined[entry].coverUrl,
+          bio: prof.bio || combined[entry].bio,
+          joinedAt: prof.joinedAt || combined[entry].joinedAt,
+        };
+      }
+    }
+
+    // Get stored accounts from localStorage (local wins for display data)
     const accountsRaw = localStorage.getItem('sparks_accounts');
     const accounts = accountsRaw ? (JSON.parse(accountsRaw) as Record<string, UserProfileData>) : {};
     for (const [entry, acc] of Object.entries(accounts)) {
-      combined[entry] = { ...acc, ...cache[entry] };
+      if (combined[entry]) {
+        combined[entry] = {
+          ...combined[entry],
+          name: acc.name,
+          avatarUrl: acc.avatarUrl || combined[entry].avatarUrl,
+          coverUrl: acc.coverUrl || combined[entry].coverUrl,
+          bio: acc.bio || combined[entry].bio,
+          joinedAt: acc.joinedAt || combined[entry].joinedAt,
+        };
+      } else {
+        combined[entry] = { ...acc };
+      }
     }
-    for (const [entry, prof] of Object.entries(cache)) {
-      if (!combined[entry]) combined[entry] = prof;
-    }
+
     return combined;
-  }, []);
+  }, [firestoreUsers]);
 
   const allProfiles = useMemo(() => {
     const profiles = getAllProfiles();
@@ -71,7 +123,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
         avatarUrl: profile.avatarUrl,
         isBootstrapOp: ['2026MEB1637', '2026ABC0001'].includes(entry),
       }));
-  }, [searchQuery]); // Re-compute when needed
+  }, [searchQuery, firestoreUsers]); // Re-compute when needed
 
   const filteredProfiles = useMemo(() => {
     const query = searchQuery.toLowerCase().trim();
@@ -82,6 +134,13 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     );
   }, [allProfiles, searchQuery]);
 
+  // Early returns after all hooks
+  if (!mounted) return null;
+  if (!open) return null;
+
+  const role = session ? getCurrentUserRole() : 'user';
+  const isOperator = role === 'operator';
+
   const handlePromoteToAdmin = async (entry: string) => {
     if (!session) return;
     try {
@@ -91,7 +150,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
         const targetProfile = getAllProfiles()[entry.toUpperCase()];
         if (targetProfile) {
           await addNotification({
-            type: 'account-banned', // Using existing type for role change notification
+            type: 'role-change',
             recipientEntryNumber: entry,
             actorEntryNumber: session.entryNumber,
             actorName: session.name,
@@ -251,7 +310,12 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
 
                   {/* User List */}
                   <div className="rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border)] max-h-[50vh] overflow-y-auto">
-                    {filteredProfiles.length === 0 ? (
+                    {loadingUsers && (
+                      <div className="p-6 text-center text-[var(--fg-muted)]">
+                        Loading users from Firestore...
+                      </div>
+                    )}
+                    {!loadingUsers && filteredProfiles.length === 0 ? (
                       <div className="p-6 text-center text-[var(--fg-muted)]">
                         No users found
                       </div>
