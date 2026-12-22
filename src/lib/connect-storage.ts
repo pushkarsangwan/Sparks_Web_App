@@ -177,7 +177,7 @@ export async function pullCallsFromFirestore(): Promise<Call[]> {
   }
 }
 
-/** Subscribe to real-time Calls updates from Firestore */
+/** Subscribe to real-time Calls updates from Firestore - returns only ACTIVE calls */
 export function subscribeCallsRealtime(onUpdate: (calls: Call[]) => void): () => void {
   if (typeof window === "undefined") return () => {};
   try {
@@ -205,8 +205,9 @@ export function subscribeCallsRealtime(onUpdate: (calls: Call[]) => void): () =>
           });
 
           // Filter out deleted and auto-expire based on server time
+          // Only return ACTIVE calls (matching loadActiveCalls behavior)
           const now = new Date();
-          const filteredCalls = remoteCalls
+          const activeCalls = remoteCalls
             .filter((c) => c.status !== "deleted")
             .map((c) => {
               // Auto-expire on the receiving end too
@@ -218,15 +219,30 @@ export function subscribeCallsRealtime(onUpdate: (calls: Call[]) => void): () =>
               }
               return c;
             })
+            .filter((c) => c.status === "active") // Only active calls
             .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-          saveAllCalls(filteredCalls);
-          onUpdate(filteredCalls);
+          // Save all calls (including expired/full) to localStorage for other views
+          const allCalls = remoteCalls
+            .filter((c) => c.status !== "deleted")
+            .map((c) => {
+              if (c.status === "active" && isExpired(c.expiresAt)) {
+                return { ...c, status: "expired" as CallStatus, updatedAt: new Date().toISOString() };
+              }
+              if (c.status === "active" && c.acceptedCount >= c.capacity) {
+                return { ...c, status: "full" as CallStatus, updatedAt: new Date().toISOString() };
+              }
+              return c;
+            })
+            .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+          saveAllCalls(allCalls);
+          onUpdate(activeCalls);
         }, 300);
       },
       (err) => {
         console.error("[Connect] Calls listener error:", err);
-        onUpdate(loadCalls());
+        onUpdate(loadActiveCalls());
       }
     );
 
