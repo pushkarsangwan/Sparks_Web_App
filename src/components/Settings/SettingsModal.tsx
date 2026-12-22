@@ -43,8 +43,9 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const role = session ? getCurrentUserRole() : 'user';
   const isOperator = role === 'operator';
 
-  // Get all profiles from localStorage + cache
-  const getAllProfiles = () => {
+  // Get all profiles from localStorage + cache (client-side only)
+  const getAllProfiles = useCallback(() => {
+    if (typeof window === 'undefined') return {};
     const cache = getProfileCache();
     const combined: Record<string, UserProfileData> = {};
     // Get stored accounts from localStorage
@@ -57,7 +58,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
       if (!combined[entry]) combined[entry] = prof;
     }
     return combined;
-  };
+  }, []);
 
   const allProfiles = useMemo(() => {
     const profiles = getAllProfiles();
