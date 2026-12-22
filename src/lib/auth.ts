@@ -803,6 +803,7 @@ export interface PublicProfile {
   coverUrl?: string;
   bio?: string;
   role?: UserRole;
+  banned?: boolean;
   joinedAt?: string;
 }
 
