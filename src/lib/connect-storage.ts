@@ -1,5 +1,5 @@
 import { Call, JoinRequest, CallCategory, CallStatus, RequestStatus, VisibilityScope, Notification } from "@/types/index";
-import { getSession, getPublicProfile } from "./auth";
+import { getSession, getPublicProfile, getCurrentUserRole, canEditAnyPost, canDeleteAnyPost } from "./auth";
 import { emitRealtimeEvent } from "./realtime";
 import {
   addNotification,
@@ -13,6 +13,7 @@ import {
   loadMessages,
   stripUndefined,
   toIsoString,
+  requestSparkDeletion,
 } from "./storage";
 import { formatExpiryDate, isExpired, getTimeUntilExpiry } from "./connect";
 import { doc, setDoc, collection, getDocs, query, orderBy, limit, where, onSnapshot } from "firebase/firestore";
@@ -203,12 +204,24 @@ export function subscribeCallsRealtime(onUpdate: (calls: Call[]) => void): () =>
             };
           });
 
-          // Merge with local and filter active calls
-          const localCalls = loadAllCalls();
-          const merged = mergeCallsLists(localCalls, remoteCalls);
-          const activeCalls = merged.filter((c) => c.status !== "deleted");
-          saveAllCalls(activeCalls);
-          onUpdate(activeCalls);
+          // Filter out deleted and auto-expire based on server time
+          const now = new Date();
+          const filteredCalls = remoteCalls
+            .filter((c) => c.status !== "deleted")
+            .map((c) => {
+              // Auto-expire on the receiving end too
+              if (c.status === "active" && isExpired(c.expiresAt)) {
+                return { ...c, status: "expired" as CallStatus, updatedAt: new Date().toISOString() };
+              }
+              if (c.status === "active" && c.acceptedCount >= c.capacity) {
+                return { ...c, status: "full" as CallStatus, updatedAt: new Date().toISOString() };
+              }
+              return c;
+            })
+            .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+          saveAllCalls(filteredCalls);
+          onUpdate(filteredCalls);
         }, 300);
       },
       (err) => {
@@ -317,10 +330,11 @@ export function loadCallsByLocation(locationName: string): Call[] {
   );
 }
 
-export function createCall(callInput: Omit<Call, "id" | "acceptedCount" | "halfwayNotified" | "status" | "createdAt" | "updatedAt">): Call {
+export function createCall(callInput: Omit<Call, "id" | "acceptedCount" | "halfwayNotified" | "status" | "createdAt" | "updatedAt" | "authorRole">): Call {
   const now = new Date().toISOString();
   const newCall: Call = {
     ...callInput,
+    authorRole: getCurrentUserRole(),
     id: `call-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     acceptedCount: 0,
     halfwayNotified: false,
@@ -338,18 +352,54 @@ export function createCall(callInput: Omit<Call, "id" | "acceptedCount" | "halfw
   return newCall;
 }
 
-export function updateCall(callId: string, updates: Partial<Omit<Call, "id" | "authorEntryNumber" | "createdAt">>): Call | null {
+export function updateCall(callId: string, updates: Partial<Omit<Call, "id" | "authorEntryNumber" | "createdAt" | "editedBy" | "editedByRole">>, editorEntryNumber: string): Call | null {
   const calls = loadAllCalls();
   const index = calls.findIndex((c) => c.id === callId);
   if (index === -1) return null;
 
+  const call = calls[index];
+
+  // Permission gate: operators/admins can edit anything; users only their own.
+  const actorRole = getCurrentUserRole();
+  if (!canEditAnyPost(actorRole, call.authorEntryNumber, editorEntryNumber)) {
+    throw new Error("You can only edit your own Calls.");
+  }
+
   const now = new Date().toISOString();
-  const updatedCall = { ...calls[index], ...updates, updatedAt: now };
+
+  // Check if this is a moderator edit
+  const isModeratorEdit = editorEntryNumber !== call.authorEntryNumber;
+
+  const updateData: Partial<Call> = { ...updates, updatedAt: now };
+
+  // Stamp moderator info only when someone else edits the call
+  if (isModeratorEdit) {
+    updateData.editedBy = editorEntryNumber;
+    updateData.editedByRole = actorRole;
+  }
+
+  const updatedCall = { ...call, ...updateData };
   calls[index] = updatedCall;
   saveAllCalls(calls);
 
   // Sync to Firestore for cross-device visibility
   syncCallToFirestore(updatedCall);
+
+  // Notify the author ONLY on admin edits (operator edits stay silent)
+  if (isModeratorEdit && actorRole === "admin") {
+    const session = getSession();
+    addNotification({
+      type: "spark-edited",
+      recipientEntryNumber: call.authorEntryNumber,
+      actorEntryNumber: editorEntryNumber,
+      actorName: session?.name || editorEntryNumber,
+      actorAvatarUrl: session?.avatarUrl,
+      sparkId: callId,
+      callTitle: call.title,
+      createdAt: now,
+      read: false,
+    });
+  }
 
   return updatedCall;
 }
@@ -358,6 +408,24 @@ export function deleteCall(callId: string): boolean {
   const calls = loadAllCalls();
   const index = calls.findIndex((c) => c.id === callId);
   if (index === -1) return false;
+
+  const call = calls[index];
+
+  // Permission gate: operators can delete anything; admins can delete their own,
+  // deleting someone else's needs operator approval.
+  const actorRole = getCurrentUserRole();
+  const session = getSession();
+  const editorEntryNumber = session?.entryNumber || "";
+  const deleteDecision = canDeleteAnyPost(actorRole, call.authorEntryNumber, editorEntryNumber);
+
+  if (!deleteDecision.allowed) {
+    throw new Error("You can only delete your own Calls.");
+  }
+
+  // If admin needs approval, this should be called via requestSparkDeletion instead
+  if (deleteDecision.needsApproval) {
+    throw new Error("Admin deletion of another user's call requires operator approval. Use requestSparkDeletion.");
+  }
 
   // Mark as deleted instead of removing to preserve request history
   calls[index] = { ...calls[index], status: "deleted", updatedAt: new Date().toISOString() };
@@ -619,6 +687,7 @@ export { openOrCreateDirectChat } from "./storage";
 export function processExpiredCalls(): { expired: Call[]; halfwayNotified: Call[] } {
   const calls = loadAllCalls();
   const now = new Date();
+  const nowISO = now.toISOString();
   const expired: Call[] = [];
   const halfwayNotified: Call[] = [];
 
@@ -627,7 +696,7 @@ export function processExpiredCalls(): { expired: Call[]; halfwayNotified: Call[
 
     // Check if fully expired
     if (isExpired(call.expiresAt)) {
-      const updatedCall = { ...call, status: "expired" as CallStatus, updatedAt: now.toISOString() };
+      const updatedCall = { ...call, status: "expired" as CallStatus, updatedAt: nowISO };
       const callIndex = calls.findIndex((c) => c.id === call.id);
       if (callIndex !== -1) {
         calls[callIndex] = updatedCall;
@@ -637,9 +706,14 @@ export function processExpiredCalls(): { expired: Call[]; halfwayNotified: Call[
       // Cancel all pending requests
       const requests = loadAllRequests();
       const updatedRequests = requests.map((r) =>
-        r.callId === call.id && r.status === "pending" ? { ...r, status: "cancelled" as RequestStatus, updatedAt: now.toISOString() } : r
+        r.callId === call.id && r.status === "pending" ? { ...r, status: "cancelled" as RequestStatus, updatedAt: nowISO } : r
       );
       saveAllRequests(updatedRequests);
+
+      // Sync cancelled requests to Firestore
+      for (const r of updatedRequests.filter(r => r.callId === call.id && r.status === "cancelled")) {
+        void syncRequestToFirestore(r);
+      }
 
       // Notify creator
       addCallNotification({
@@ -649,7 +723,7 @@ export function processExpiredCalls(): { expired: Call[]; halfwayNotified: Call[
         actorName: "Sparks Connect",
         callId: call.id,
         callTitle: call.title,
-        createdAt: now.toISOString(),
+        createdAt: nowISO,
         read: false,
       });
     } else if (!call.halfwayNotified) {
@@ -664,7 +738,7 @@ export function processExpiredCalls(): { expired: Call[]; halfwayNotified: Call[
 
         if (!hasRequests) {
           // Auto-expire due to no requests
-          const updatedCall = { ...call, status: "expired" as CallStatus, updatedAt: now.toISOString(), halfwayNotified: true };
+          const updatedCall = { ...call, status: "expired" as CallStatus, updatedAt: nowISO, halfwayNotified: true };
           const callIndex = calls.findIndex((c) => c.id === call.id);
           if (callIndex !== -1) {
             calls[callIndex] = updatedCall;
@@ -679,12 +753,12 @@ export function processExpiredCalls(): { expired: Call[]; halfwayNotified: Call[
             actorName: "Sparks Connect",
             callId: call.id,
             callTitle: call.title,
-            createdAt: now.toISOString(),
+            createdAt: nowISO,
             read: false,
           });
         } else {
           // Just mark as halfway notified
-          const updatedCall = { ...call, halfwayNotified: true, updatedAt: now.toISOString() };
+          const updatedCall = { ...call, halfwayNotified: true, updatedAt: nowISO };
           const callIndex = calls.findIndex((c) => c.id === call.id);
           if (callIndex !== -1) {
             calls[callIndex] = updatedCall;
@@ -697,6 +771,7 @@ export function processExpiredCalls(): { expired: Call[]; halfwayNotified: Call[
 
   if (expired.length > 0 || halfwayNotified.length > 0) {
     saveAllCalls(calls);
+    // Sync all modified calls to Firestore
     for (const c of [...expired, ...halfwayNotified]) {
       void syncCallToFirestore(c);
     }

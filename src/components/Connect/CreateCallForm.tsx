@@ -178,12 +178,15 @@ export function CreateCallForm({ session, onClose, editingCallId }: CreateCallFo
     try {
       if (isEditing && editingCallId) {
         const { authorEntryNumber, authorName, authorAvatarUrl, ...updates } = callInput as Record<string, any>;
-        updateCall(editingCallId, updates);
+        updateCall(editingCallId, updates, session.entryNumber);
       } else {
         createCall(callInput as Parameters<typeof createCall>[0]);
       }
       onClose();
       router.refresh();
+    } catch (err) {
+      // Permission errors are thrown by updateCall/createCall
+      setErrors([err instanceof Error ? err.message : "An unexpected error occurred"]);
     } finally {
       setIsSaving(false);
     }

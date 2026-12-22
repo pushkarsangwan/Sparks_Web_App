@@ -20,7 +20,7 @@ import {
   toggleSparkLike,
   updateSpark,
 } from "@/lib/storage";
-import { getSession, getPublicProfile } from "@/lib/auth";
+import { getSession, getPublicProfile, getCurrentUserRole, canEditAnyPost, canDeleteAnyPost, isOperatorAuthor } from "@/lib/auth";
 import { loadSettings, getHoverZoomSetting, getSwipeActionsSetting } from "@/lib/settings";
 import { Avatar } from "@/components/UI/Avatar";
 import { UserProfilePopover } from "@/components/UI/UserProfilePopover";
@@ -285,6 +285,10 @@ export function SparkCard({
   };
 
   const isOwnSpark = spark.authorEntryNumber === currentEntryNumber;
+  const role = getCurrentUserRole();
+  const canEdit = canEditAnyPost(role, spark.authorEntryNumber, currentEntryNumber);
+  const deleteDecision = canDeleteAnyPost(role, spark.authorEntryNumber, currentEntryNumber);
+  const isDeveloperPost = isOperatorAuthor(spark.authorEntryNumber);
 
   // Calculate scale based on hover state
   const getCardScale = () => {
@@ -313,7 +317,9 @@ export function SparkCard({
           onClick={handleCollapse}
         >
           <div
-            className="relative z-10 w-full max-w-3xl max-h-[65vh] rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border)] shadow-2xl overflow-y-auto pr-2 transition-all duration-300"
+            className={`relative z-10 w-full max-w-3xl max-h-[65vh] rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border)] shadow-2xl overflow-y-auto pr-2 transition-all duration-300 ${
+              isDeveloperPost ? "bg-[var(--spark-gold)]/50" : ""
+            }`}
             onClick={(e) => e.stopPropagation()}
           >
             {/* Close button at top-right */}
@@ -368,6 +374,13 @@ export function SparkCard({
                 {spark.title}
               </h2>
               <SparkContentView body={spark.body} />
+
+              {/* "Edited by admin" note */}
+              {spark.editedBy && spark.editedByRole === 'admin' && (
+                <p className="text-xs text-[var(--fg-muted)] mt-2 italic">
+                  Edited by admin
+                </p>
+              )}
 
               {/* Tags */}
               {spark.tags.length > 0 && (
@@ -425,8 +438,8 @@ export function SparkCard({
                   />
                 </button>
 
-                {/* Edit button — own Sparks only */}
-                {isOwnSpark && (
+                {/* Edit button — own Sparks only (or admin/operator for any spark) */}
+                {canEdit && (
                   <button
                     type="button"
                     onClick={() => {
@@ -525,7 +538,9 @@ export function SparkCard({
             transform: dragX ? `translateX(${dragX}px)` : undefined,
             touchAction: "pan-y",
           }}
-          className="interactive-card card-glow group relative rounded-[var(--radius-md)] bg-[var(--bg-elevated)] p-5 transition-all duration-200 cursor-pointer select-none"
+          className={`interactive-card card-glow group relative rounded-[var(--radius-md)] bg-[var(--bg-elevated)] p-5 transition-all duration-200 cursor-pointer select-none ${
+            isDeveloperPost ? "bg-[var(--spark-gold)]/50" : ""
+          }`}
         >
           {heartFlash && (
             <div
@@ -582,6 +597,13 @@ export function SparkCard({
             maxPreviewLines={3}
           />
 
+          {/* "Edited by admin" note in collapsed preview */}
+          {spark.editedBy && spark.editedByRole === 'admin' && (
+            <p className="text-xs text-[var(--fg-muted)] mt-2 italic">
+              Edited by admin
+            </p>
+          )}
+
           {/* Bottom Action Bar */}
           <div
             className="flex items-center justify-between pt-3 border-t border-[var(--border)]/70"
@@ -637,8 +659,8 @@ export function SparkCard({
                 />
               </button>
 
-              {/* Edit button — own Sparks only (collapsed card) */}
-              {isOwnSpark && (
+              {/* Edit button — own Sparks only (or admin/operator for any spark) (collapsed card) */}
+              {canEdit && (
                 <button
                   type="button"
                   onClick={() => {
@@ -804,44 +826,85 @@ export function SparkCard({
               )}
             </div>
 
-            <div className="px-5 py-4 border-t border-[var(--border)] flex items-center justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setShowEditModal(false)}
-                className="px-4 py-2 rounded-[var(--radius-md)] text-sm font-medium text-[var(--fg-secondary)] hover:text-[var(--fg)] hover:bg-[var(--surface)] transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  setEditError("");
-                  const title = editTitle.trim();
-                  const body = editBody.trim();
-                  if (!title) {
-                    setEditError("Title cannot be empty.");
-                    return;
-                  }
-                  if (!body) {
-                    setEditError("Content cannot be empty.");
-                    return;
-                  }
-                  try {
-                    const updated = await updateSpark(spark.id, { title, body, category: editCategory }, currentEntryNumber);
-                    if (updated) {
-                      setShowEditModal(false);
-                      // The spark:posts-updated event will refresh the UI
-                    } else {
-                      setEditError("Failed to update Spark. You can only edit your own Sparks.");
+            <div className="px-5 py-4 border-t border-[var(--border)] flex items-center justify-between">
+              {/* Delete button in edit modal footer */}
+              <div className="flex items-center gap-3">
+                {deleteDecision.allowed && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (window.confirm("Are you sure you want to delete this spark? This action cannot be undone.")) {
+                        try {
+                          const { deleteSpark } = await import("@/lib/storage");
+                          await deleteSpark(spark.id);
+                          setShowEditModal(false);
+                        } catch (err: any) {
+                          setEditError(err.message || "Failed to delete spark. Please try again.");
+                        }
+                      }
+                    }}
+                    className="px-4 py-2 rounded-[var(--radius-md)] text-sm font-medium text-[var(--error)] hover:bg-[var(--error)]/10 transition-colors cursor-pointer"
+                  >
+                    Delete Spark
+                  </button>
+                )}
+                {deleteDecision.needsApproval && !deleteDecision.allowed && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const { requestSparkDeletion } = await import("@/lib/storage");
+                        await requestSparkDeletion('spark', spark.id, spark.title, spark.authorEntryNumber);
+                        setShowEditModal(false);
+                      } catch (err: any) {
+                        setEditError(err.message || "Failed to request deletion. Please try again.");
+                      }
+                    }}
+                    className="px-4 py-2 rounded-[var(--radius-md)] text-sm font-medium text-[var(--accent-secondary)] hover:bg-[var(--accent-secondary)]/10 transition-colors cursor-pointer"
+                  >
+                    Request Deletion from Operator
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowEditModal(false)}
+                  className="px-4 py-2 rounded-[var(--radius-md)] text-sm font-medium text-[var(--fg-secondary)] hover:text-[var(--fg)] hover:bg-[var(--surface)] transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setEditError("");
+                    const title = editTitle.trim();
+                    const body = editBody.trim();
+                    if (!title) {
+                      setEditError("Title cannot be empty.");
+                      return;
                     }
-                  } catch (err: any) {
-                    setEditError(err.message || "Failed to update Spark. Please try again.");
-                  }
-                }}
-                className="px-4 py-2 rounded-[var(--radius-md)] bg-[var(--accent)] text-white text-sm font-medium hover:bg-[var(--accent)]/90 transition-colors cursor-pointer"
-              >
-                Save Changes
-              </button>
+                    if (!body) {
+                      setEditError("Content cannot be empty.");
+                      return;
+                    }
+                    try {
+                      const updated = await updateSpark(spark.id, { title, body, category: editCategory }, currentEntryNumber);
+                      if (updated) {
+                        setShowEditModal(false);
+                        // The spark:posts-updated event will refresh the UI
+                      } else {
+                        setEditError("Failed to update Spark. You don't have permission to edit this Spark.");
+                      }
+                    } catch (err: any) {
+                      setEditError(err.message || "Failed to update Spark. Please try again.");
+                    }
+                  }}
+                  className="px-4 py-2 rounded-[var(--radius-md)] bg-[var(--accent)] text-white text-sm font-medium hover:bg-[var(--accent)]/90 transition-colors cursor-pointer"
+                >
+                  Save Changes
+                </button>
+              </div>
             </div>
           </div>
         </div>

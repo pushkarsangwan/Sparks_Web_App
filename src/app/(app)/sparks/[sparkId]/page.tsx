@@ -12,7 +12,7 @@ import {
   updateSpark,
   appendChatMessage,
 } from "@/lib/storage";
-import { getSession, getPublicProfile } from "@/lib/auth";
+import { getSession, getPublicProfile, getCurrentUserRole, canEditAnyPost, canDeleteAnyPost, isOperatorAuthor } from "@/lib/auth";
 import { CATEGORIES } from "@/lib/constants";
 import { CommentsSection } from "@/components/Sparks/CommentsSection";
 import { Avatar } from "@/components/UI/Avatar";
@@ -164,6 +164,9 @@ export default function SparkDetailPage() {
   const isSaved = spark ? loadSavedSparkIds().includes(spark.id) : false;
   const categoryObj = spark ? CATEGORIES.find((c) => c.name === spark.category) : null;
   const isOwnSpark = spark && session ? spark.authorEntryNumber === session.entryNumber : false;
+  const role = getCurrentUserRole();
+  const canEdit = spark && session ? canEditAnyPost(role, spark.authorEntryNumber, session.entryNumber) : false;
+  const isDeveloperPost = spark ? isOperatorAuthor(spark.authorEntryNumber) : false;
 
   const handleSaveEdit = async () => {
     if (!spark || !session) return;
@@ -204,7 +207,7 @@ export default function SparkDetailPage() {
   }
 
   return (
-    <div className="space-y-3 pb-24">
+    <div className={`space-y-3 pb-24 ${isDeveloperPost ? "bg-[var(--spark-gold)]/50" : ""}`}>
       {/* Header row */}
       <div className="flex items-center justify-between mb-3 px-1">
         <button
@@ -249,6 +252,13 @@ export default function SparkDetailPage() {
       {/* Body — full markdown rendering with scrolling */}
       <div className="px-1 max-h-[65vh] overflow-y-auto pr-2">
         <SparkContentView body={spark.body} />
+
+        {/* "Edited by admin" note */}
+        {spark.editedBy && spark.editedByRole === 'admin' && (
+          <p className="text-xs text-[var(--fg-muted)] mt-2 italic">
+            Edited by admin
+          </p>
+        )}
       </div>
 
       {/* Tags */}
@@ -325,8 +335,8 @@ export default function SparkDetailPage() {
             <span className="hidden sm:inline">Send</span>
           </button>
 
-          {/* Edit button — own Sparks only */}
-          {isOwnSpark && (
+          {/* Edit button — own Sparks only (or admin/operator for any spark) */}
+          {canEdit && (
             <button
               type="button"
               onClick={() => setShowEditModal(true)}
@@ -467,21 +477,70 @@ export default function SparkDetailPage() {
               )}
             </div>
 
-            <div className="px-5 py-4 border-t border-[var(--border)] flex items-center justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setShowEditModal(false)}
-                className="px-4 py-2 rounded-[var(--radius-md)] text-sm font-medium text-[var(--fg-secondary)] hover:text-[var(--fg)] hover:bg-[var(--surface)] transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveEdit}
-                className="px-4 py-2 rounded-[var(--radius-md)] bg-[var(--accent)] text-white text-sm font-medium hover:bg-[var(--accent)]/90 transition-colors cursor-pointer"
-              >
-                Save Changes
-              </button>
+            <div className="px-5 py-4 border-t border-[var(--border)] flex items-center justify-between gap-3">
+              <div className="flex gap-2">
+                {/* Delete / request-deletion affordance inside edit modal */}
+                {spark && session && (() => {
+                  const role = getCurrentUserRole();
+                  const deleteDecision = canDeleteAnyPost(role, spark.authorEntryNumber, session.entryNumber);
+                  if (!deleteDecision.allowed && !deleteDecision.needsApproval) return null;
+                  if (deleteDecision.needsApproval) {
+                    // Admin on someone else's post → "Request deletion from operator"
+                    return (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await import("@/lib/storage").then(m => m.requestSparkDeletion('spark', spark.id, spark.title, spark.authorEntryNumber, "Requested by admin"));
+                            toast.success("Deletion request sent to operator");
+                            setShowEditModal(false);
+                          } catch (e: any) {
+                            toast.error(e.message || "Failed to request deletion");
+                          }
+                        }}
+                        className="px-4 py-2 rounded-[var(--radius-md)] text-sm font-medium text-[var(--error)] hover:bg-[var(--error)]/10 transition-colors cursor-pointer"
+                      >
+                        Request Deletion
+                      </button>
+                    );
+                  }
+                  // Operator → "Delete spark"
+                  return (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await import("@/lib/storage").then(m => m.deleteSpark(spark.id));
+                          toast.success("Spark deleted");
+                          setShowEditModal(false);
+                          router.push("/home");
+                        } catch (e: any) {
+                          toast.error(e.message || "Failed to delete spark");
+                        }
+                      }}
+                      className="px-4 py-2 rounded-[var(--radius-md)] text-sm font-medium text-[var(--error)] hover:bg-[var(--error)]/10 transition-colors cursor-pointer"
+                    >
+                      Delete Spark
+                    </button>
+                  );
+                })()}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowEditModal(false)}
+                  className="px-4 py-2 rounded-[var(--radius-md)] text-sm font-medium text-[var(--fg-secondary)] hover:text-[var(--fg)] hover:bg-[var(--surface)] transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveEdit}
+                  className="px-4 py-2 rounded-[var(--radius-md)] bg-[var(--accent)] text-white text-sm font-medium hover:bg-[var(--accent)]/90 transition-colors cursor-pointer"
+                >
+                  Save Changes
+                </button>
+              </div>
             </div>
           </div>
         </div>

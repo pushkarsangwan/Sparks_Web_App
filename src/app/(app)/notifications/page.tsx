@@ -58,7 +58,7 @@ export default function NotificationsPage() {
       // Navigate based on type
       if (notification.type === "message") {
         router.push("/chat");
-      } else if (notification.type === "like" || notification.type === "comment") {
+      } else if (notification.type === "like" || notification.type === "comment" || notification.type === "spark-edited") {
         if (notification.sparkId) {
           router.push(`/sparks/${notification.sparkId}`);
         }
@@ -69,6 +69,17 @@ export default function NotificationsPage() {
         if (notification.callId) router.push("/connect#my-requests");
       } else if (notification.type === "call-expired") {
         if (notification.callId) router.push("/connect#my-calls");
+      } else if (notification.type === "deletion-request" || notification.type === "deletion-approved") {
+        // For deletion notifications, route to operator console (in Settings modal)
+        // or to the spark/call that was moderated
+        if (notification.sparkId) {
+          router.push(`/sparks/${notification.sparkId}`);
+        } else if (notification.callId) {
+          router.push("/connect#my-calls");
+        }
+      } else if (notification.type === "account-banned") {
+        // Route to login/profile - account is banned
+        router.push("/");
       }
     },
     [router, session]
@@ -187,6 +198,14 @@ export default function NotificationsPage() {
         return <UserMinus className="w-4 h-4" />;
       case "call-expired":
         return <Clock className="w-4 h-4" />;
+      case "spark-edited":
+        return <Sparkles className="w-4 h-4" />;
+      case "deletion-request":
+        return <Shield className="w-4 h-4" />;
+      case "deletion-approved":
+        return <CheckCheck className="w-4 h-4" />;
+      case "account-banned":
+        return <Shield className="w-4 h-4" />;
       default:
         return <Bell className="w-4 h-4" />;
     }
@@ -207,6 +226,14 @@ export default function NotificationsPage() {
       case "request-ignored":
         return "text-[var(--error)]";
       case "call-expired":
+        return "text-[var(--error)]";
+      case "spark-edited":
+        return "text-[var(--spark-gold)]";
+      case "deletion-request":
+        return "text-[var(--error)]";
+      case "deletion-approved":
+        return "text-[var(--success)]";
+      case "account-banned":
         return "text-[var(--error)]";
       default:
         return "text-[var(--fg-muted)]";
@@ -300,14 +327,24 @@ export default function NotificationsPage() {
                 ? "ignored your request"
                 : notification.type === "call-expired"
                 ? "expired due to no requests"
+                : notification.type === "spark-edited"
+                ? "edited your Spark (admin)"
+                : notification.type === "deletion-request"
+                ? "requested deletion of your Spark"
+                : notification.type === "deletion-approved"
+                ? "approved deletion of your Spark"
+                : notification.type === "account-banned"
+                ? "your account has been suspended"
                 : "sent a notification";
 
             // Title to display
             const displayTitle =
-              notification.type === "like" || notification.type === "comment"
+              notification.type === "like" || notification.type === "comment" || notification.type === "spark-edited"
                 ? sparkTitle
                 : notification.type === "message"
                 ? notification.callTitle || ""
+                : notification.type === "deletion-request" || notification.type === "deletion-approved"
+                ? notification.callTitle || sparkTitle || "a Spark"
                 : notification.callTitle || "";
 
             return (

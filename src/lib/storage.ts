@@ -1,6 +1,15 @@
-import { Chat, Comment, Message, MessageReplyPreview, Spark, SparkPreview, Notification } from "@/types/index";
+import { Chat, Comment, Message, MessageReplyPreview, Spark, SparkPreview, Notification, DeletionRequest, UserRole } from "@/types/index";
 import { SEED_SPARKS } from "./constants";
 import { emitRealtimeEvent } from "./realtime";
+import {
+  getCurrentUserRole,
+  canEditAnyPost,
+  canDeleteAnyPost,
+  isBootstrapOperator,
+  getUserRoleFor,
+  BOOTSTRAP_OPERATOR_ENTRIES,
+  getSession,
+} from "./auth";
 import {
   doc,
   setDoc,
@@ -396,80 +405,15 @@ export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): ()
             (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
           );
 
-          // Check if this update is for a pending like operation
-          // by comparing likes arrays (the only thing that changes during optimistic update)
-          const localSparks = loadSparks();
-          const localById = new Map(localSparks.map((s) => [s.id, s]));
-
-          // Check for removed sparks first
-          for (const local of localSparks) {
-            if (!remoteSparks.find((r) => r.id === local.id)) {
-              // Spark was deleted, need to update
-              // Remote Firestore is the authoritative source of truth
-              if (remoteSparks.length > 0) {
-                try {
-                  localStorage.setItem("sparks_posts_v1_global", JSON.stringify(remoteSparks));
-                } catch {
-                  // Ignore storage errors
-                }
-                window.dispatchEvent(new Event("sparks:posts-updated"));
-                sparkSubscribers.forEach((cb) => cb(remoteSparks));
-              }
-              return;
-            }
+          // Remote Firestore is the authoritative source of truth for sync
+          // This ensures deleted sparks and updated counts/props sync properly
+          try {
+            localStorage.setItem("sparks_posts_v1_global", JSON.stringify(remoteSparks));
+          } catch {
+            // Ignore storage errors
           }
-
-          // Check for any changes in the data
-          let hasChanges = false;
-          const remoteById = new Map(remoteSparks.map((s) => [s.id, s]));
-          for (const [id, remote] of remoteById) {
-            const local = localById.get(id);
-            if (!local) {
-              hasChanges = true;
-              break;
-            }
-
-            // Check if this spark has a pending like that matches
-            const hasPendingLike = [...pendingLikes].some((key) => key.startsWith(`${id}_`));
-
-            if (hasPendingLike) {
-              // Pending like - check if likes match (if not, there are other changes)
-              if (local.likes.length !== remote.likes.length) {
-                hasChanges = true;
-                break;
-              }
-              // Likes match the pending update, no need to update
-            } else {
-              // No pending like - check for other changes (title, body, category, counts)
-              if (
-                local.likes.length !== remote.likes.length ||
-                local.commentsCount !== remote.commentsCount ||
-                local.sharesCount !== remote.sharesCount ||
-                local.title !== remote.title ||
-                local.body !== remote.body ||
-                local.category !== remote.category
-              ) {
-                hasChanges = true;
-                break;
-              }
-            }
-          }
-
-          // If no changes detected, skip the update (we already have the latest data from optimistic update)
-          if (!hasChanges) {
-            return;
-          }
-
-          // Remote Firestore is the authoritative source of truth (so deletes & counts sync!)
-          if (remoteSparks.length > 0 || !snapshot.metadata.fromCache) {
-            try {
-              localStorage.setItem("sparks_posts_v1_global", JSON.stringify(remoteSparks));
-            } catch {
-              // Ignore storage errors
-            }
-            window.dispatchEvent(new Event("sparks:posts-updated"));
-            sparkSubscribers.forEach((cb) => cb(remoteSparks));
-          }
+          window.dispatchEvent(new Event("sparks:posts-updated"));
+          sparkSubscribers.forEach((cb) => cb(remoteSparks));
         },
         (error) => {
           console.error("[Sparks] Real-time listener error:", error);
@@ -499,6 +443,29 @@ export async function deleteSpark(sparkId: string): Promise<void> {
   if (typeof window === "undefined") return;
 
   try {
+    // Need to fetch the spark to check permissions
+    const sparkRef = doc(db, "posts", sparkId);
+    const snap = await getDocFromFirestore(sparkRef);
+    if (!snap.exists()) {
+      throw new Error("Spark not found.");
+    }
+
+    const spark = snap.data() as Spark;
+    const editorEntryNumber = getCurrentEntryNumber() || '';
+    const actorRole = getCurrentUserRole();
+
+    // Permission gate: operators can delete anything; admins can delete their own,
+    // deleting someone else's needs operator approval.
+    const deleteDecision = canDeleteAnyPost(actorRole, spark.authorEntryNumber, editorEntryNumber);
+    if (!deleteDecision.allowed && !deleteDecision.needsApproval) {
+      throw new Error("You can only delete your own Sparks.");
+    }
+
+    // If admin needs approval, this should be called via requestSparkDeletion instead
+    if (deleteDecision.needsApproval) {
+      throw new Error("Admin deletion of another user's spark requires operator approval. Use requestSparkDeletion.");
+    }
+
     // Delete from Firestore
     await deleteDoc(doc(db, "posts", sparkId));
     // Also delete associated likes, comments
@@ -516,10 +483,12 @@ export async function deleteSpark(sparkId: string): Promise<void> {
     commentsSnap.forEach((d) => batch2.delete(d.ref));
     await batch2.commit();
 
+    // Operator deletes stay silent - no notification
+
     // Local cache updated via listener
   } catch (err) {
     console.error("Failed to delete spark:", err);
-    throw new Error("Failed to delete spark. Please try again.");
+    throw err;
   }
 }
 
@@ -537,9 +506,14 @@ export async function updateSpark(
     if (!snap.exists()) return null;
 
     const spark = snap.data() as Spark;
-    if (spark.authorEntryNumber !== editorEntryNumber) {
+
+    // Permission gate: operators/admins can edit anything; users only their own.
+    const actorRole = getCurrentUserRole();
+    if (!canEditAnyPost(actorRole, spark.authorEntryNumber, editorEntryNumber)) {
       throw new Error("You can only edit your own Sparks.");
     }
+
+    const isModeratorEdit = editorEntryNumber !== spark.authorEntryNumber;
 
     const nextTitle = updates.title?.trim();
     const nextBody = updates.body;
@@ -557,11 +531,32 @@ export async function updateSpark(
     if (nextBody !== undefined) updateData.body = nextBody.trim().slice(0, 5000);
     if (nextCategory) updateData.category = nextCategory;
 
+    // Stamp moderator info only when someone else edits the post
+    if (isModeratorEdit) {
+      updateData.editedBy = editorEntryNumber;
+      updateData.editedByRole = actorRole;
+    }
+
     await setDoc(sparkRef, stripUndefined(updateData), { merge: true });
 
     // Dispatch event to notify other tabs/devices
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event("sparks:posts-updated"));
+    }
+
+    // Notify the author ONLY on admin edits (operator edits stay silent)
+    if (isModeratorEdit && actorRole === 'admin') {
+      await addNotification({
+        type: 'spark-edited',
+        recipientEntryNumber: spark.authorEntryNumber,
+        actorEntryNumber: editorEntryNumber,
+        actorName: getSession()?.name || editorEntryNumber,
+        actorAvatarUrl: getSession()?.avatarUrl,
+        sparkId,
+        callTitle: spark.title,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
     }
 
     // Local cache updated via listener
@@ -1044,12 +1039,10 @@ export function subscribeChatsRealtime(entryNumber: string | null | undefined, o
           new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
         );
 
-        // Merge with local and save
-        const local = loadChats();
-        const merged = mergeChatLists(local, remoteChats);
-        saveChatsList(merged);
-        // Return merged chats directly to callback
-        onUpdate(merged);
+        // Remote Firestore is the source of truth (deletes sync properly)
+        saveChatsList(remoteChats);
+        // Return chats directly to callback (no stale merge needed)
+        onUpdate(remoteChats);
       },
       (error) => {
         console.error("[Chats] Real-time listener error:", error);
@@ -1261,38 +1254,67 @@ export async function markChatAsRead(chatId: string, entryNumber: string): Promi
   const normalized = normalizeEntry(entryNumber);
 
   try {
+    // Use a single batch operation to update all messages and the chat
     const msgsSnap = await getDocs(
       query(collection(db, "messages"), where("chatId", "==", chatId))
     );
-    const batch = writeBatch(db);
-    let dirty = false;
-    msgsSnap.forEach((d) => {
-      const data = d.data() as Partial<Message>;
-      const readBy = Array.isArray(data.readBy) ? data.readBy : [];
-      if (!readBy.includes(normalized)) {
-        batch.update(d.ref, { readBy: arrayUnion(normalized) });
-        dirty = true;
-      }
-    });
-    if (dirty) await batch.commit();
 
-    const chatRef = doc(db, "chats", chatId);
-    const chatSnap = await getDocFromFirestore(chatRef);
-    if (chatSnap.exists()) {
-      const chat = chatSnap.data() as Chat;
-      const lastReadBy = Array.isArray(chat.lastMessage?.readBy) ? chat.lastMessage.readBy : [];
-      if ((chat.unreadCount?.[normalized] || 0) > 0 || !lastReadBy.includes(normalized)) {
-        await setDoc(
-          chatRef,
-          stripUndefined({
+    if (msgsSnap.empty) {
+      // No messages, just update the chat
+      const chatRef = doc(db, "chats", chatId);
+      const chatSnap = await getDocFromFirestore(chatRef);
+      if (chatSnap.exists()) {
+        const chat = chatSnap.data() as Chat;
+        const lastReadBy = Array.isArray(chat.lastMessage?.readBy) ? chat.lastMessage.readBy : [];
+        if (!lastReadBy.includes(normalized) || (chat.unreadCount?.[normalized] || 0) > 0) {
+          await setDoc(
+            chatRef,
+            stripUndefined({
+              unreadCount: { ...(chat.unreadCount || {}), [normalized]: 0 },
+              lastMessage: {
+                ...chat.lastMessage,
+                readBy: lastReadBy.includes(normalized) ? lastReadBy : [...lastReadBy, normalized],
+              },
+              updatedAt: new Date().toISOString(),
+            }),
+            { merge: true }
+          );
+        }
+      }
+    } else {
+      const batch = writeBatch(db);
+      let hasUnreadMessages = false;
+
+      // Update all messages with readBy arrayUnion
+      msgsSnap.forEach((d) => {
+        const data = d.data() as Partial<Message>;
+        const readBy = Array.isArray(data.readBy) ? data.readBy : [];
+        if (!readBy.includes(normalized)) {
+          batch.update(d.ref, { readBy: arrayUnion(normalized) });
+          hasUnreadMessages = true;
+        }
+      });
+
+      if (hasUnreadMessages) {
+        // Update the chat document with final unread count = 0
+        const chatRef = doc(db, "chats", chatId);
+        const chatSnap = await getDocFromFirestore(chatRef);
+        if (chatSnap.exists()) {
+          const chat = chatSnap.data() as Chat;
+          const lastReadBy = Array.isArray(chat.lastMessage?.readBy) ? chat.lastMessage.readBy : [];
+          batch.update(chatRef, {
             unreadCount: { ...(chat.unreadCount || {}), [normalized]: 0 },
             lastMessage: {
               ...chat.lastMessage,
               readBy: lastReadBy.includes(normalized) ? lastReadBy : [...lastReadBy, normalized],
             },
-          }),
-          { merge: true }
-        );
+            updatedAt: new Date().toISOString(),
+          });
+        }
+
+        await batch.commit();
+      } else {
+        // No messages needed updating, just mark chat as read locally
       }
     }
 
@@ -1702,8 +1724,151 @@ export async function deleteAllNotifications(): Promise<void> {
 }
 
 // ============================================================
-// PROFILE PROPAGATION - simplified (Firestore is source of truth)
+// PROFILE PROPAGATION - sync name/avatar to Firestore for sparks/chats
 // ============================================================
+
+/**
+ * Update all of a user's sparks in Firestore with name/avatar changes.
+ * This ensures their posted sparks display the new name/avatar immediately.
+ */
+export async function syncSparkAuthorChangesToFirestore(params: {
+  entryNumber: string;
+  name?: string;
+  avatarUrl?: string;
+}): Promise<void> {
+  if (typeof window === "undefined") return;
+  const { entryNumber, name, avatarUrl } = params;
+  const normalized = entryNumber.trim().toUpperCase();
+  if (!normalized || (!name && avatarUrl === undefined)) return;
+
+  try {
+    // Get all the user's sparks from localStorage
+    const sparks = loadSparks().filter((s) => s.authorEntryNumber === normalized);
+    if (sparks.length === 0) return;
+
+    // Batch update all sparks
+    const batch = writeBatch(db);
+    for (const spark of sparks) {
+      const sparkRef = doc(db, "posts", spark.id);
+      const updates: Record<string, unknown> = {};
+      if (name !== undefined && name !== spark.authorName) {
+        updates.authorName = name;
+      }
+      if (avatarUrl !== undefined) {
+        updates.authorAvatarUrl = avatarUrl;
+      }
+      updates.updatedAt = new Date().toISOString();
+      if (Object.keys(updates).length > 0) {
+        batch.update(sparkRef, updates);
+      }
+    }
+
+    if (sparks.some((s) => s.authorEntryNumber === normalized)) {
+      await batch.commit();
+    }
+  } catch (err) {
+    console.warn("[Profile Sync] Failed to sync spark author changes to Firestore:", err);
+  }
+}
+
+/**
+ * Update all chats where the user is a participant with name/avatar changes.
+ * This ensures their name/avatar displays correctly in other users' chat lists.
+ */
+export async function syncChatParticipantChangesToFirestore(params: {
+  entryNumber: string;
+  name?: string;
+  avatarUrl?: string;
+}): Promise<void> {
+  if (typeof window === "undefined") return;
+  const { entryNumber, name, avatarUrl } = params;
+  const normalized = entryNumber.trim().toUpperCase();
+  if (!normalized || (!name && avatarUrl === undefined)) return;
+
+  try {
+    const chats = loadChats();
+    const batch = writeBatch(db);
+
+    for (const chat of chats) {
+      // Check if this user is a participant
+      if (!chat.participants.includes(normalized)) continue;
+
+      const chatRef = doc(db, "chats", chat.id);
+      const updates: Record<string, unknown> = {};
+
+      // Update participantNames
+      if (name !== undefined && chat.participantNames[normalized] !== name) {
+        updates[`participantNames.${normalized}`] = name;
+      }
+
+      // Update participantAvatars
+      if (avatarUrl !== undefined) {
+        updates[`participantAvatars.${normalized}`] = avatarUrl;
+      }
+
+      updates.updatedAt = new Date().toISOString();
+
+      if (Object.keys(updates).length > 0) {
+        batch.update(chatRef, updates);
+      }
+    }
+
+    // Check if any chats were updated by looking at localStorage cache
+    const chatsNeedingUpdate = chats.filter((c) => c.participants.includes(normalized));
+    if (chatsNeedingUpdate.length > 0) {
+      // Get the batch size - Firestore allows max 500 operations per batch
+      // For now, just commit what we have (unlikely to hit limit with name/avatar updates)
+      await batch.commit();
+    }
+  } catch (err) {
+    console.warn("[Profile Sync] Failed to sync chat participant changes to Firestore:", err);
+  }
+}
+
+/**
+ * Sync all user's chats to Firestore (for when join requests are accepted
+ * and the user needs to be added as a participant).
+ */
+export async function syncChatsForNewParticipant(params: {
+  entryNumber: string;
+  chatIds: string[];
+}): Promise<void> {
+  if (typeof window === "undefined") return;
+  const { entryNumber, chatIds } = params;
+  const normalized = entryNumber.trim().toUpperCase();
+  if (!normalized || chatIds.length === 0) return;
+
+  try {
+    const batch = writeBatch(db);
+
+    for (const chatId of chatIds) {
+      const chat = loadChats().find((c) => c.id === chatId);
+      if (!chat) continue;
+      if (!chat.participants.includes(normalized)) continue;
+
+      const chatRef = doc(db, "chats", chatId);
+      const updates: Record<string, unknown> = {
+        updatedAt: new Date().toISOString(),
+      };
+
+      // Ensure the user is in participantNames
+      if (!chat.participantNames[normalized]) {
+        updates[`participantNames.${normalized}`] = normalized;
+      }
+
+      // Reset unread count for new participant
+      if (!chat.unreadCount[normalized]) {
+        updates[`unreadCount.${normalized}`] = 0;
+      }
+
+      batch.update(chatRef, updates);
+    }
+
+    await batch.commit();
+  } catch (err) {
+    console.warn("[Profile Sync] Failed to sync chats for new participant:", err);
+  }
+}
 
 export function propagateUserProfileChange(params: {
   entryNumber: string;
@@ -1720,7 +1885,7 @@ export function propagateUserProfileChange(params: {
   // Only update local cache for immediate UI feedback
   // Firestore documents will be updated via their respective real-time listeners
 
-  // Sparks - local cache only (real-time listener will sync from Firestore)
+  // Sparks - local cache update
   try {
     const sparks = loadSparks().map((s) =>
       s.authorEntryNumber === normalized
@@ -1732,6 +1897,27 @@ export function propagateUserProfileChange(params: {
         : s
     );
     localStorage.setItem("sparks_posts_v1_global", JSON.stringify(sparks));
+  } catch {
+    // Ignore
+  }
+
+  // Update all user's sparks in Firestore with the new name/avatar
+  syncSparkAuthorChangesToFirestore({ entryNumber: normalized, name, avatarUrl });
+
+  // Chats - local cache update
+  try {
+    const chats = loadChats().map((c) => {
+      if (!c.participants.includes(normalized)) return c;
+      return {
+        ...c,
+        ...(name ? { participantNames: { ...c.participantNames, [normalized]: name } } : {}),
+        ...(avatarUrl !== undefined ? { participantAvatars: { ...c.participantAvatars, [normalized]: avatarUrl } } : {}),
+      };
+    });
+    saveChatsList(chats);
+
+    // Update all chats in Firestore
+    syncChatParticipantChangesToFirestore({ entryNumber: normalized, name, avatarUrl });
   } catch {
     // Ignore
   }
@@ -1980,4 +2166,382 @@ export function startOrOpenSparkChat(params: {
     targetName: params.spark.authorName,
     spark: params.spark,
   });
+}
+
+// ============================================================
+// MODERATION — Deletion Requests (admin -> operator approval)
+// ============================================================
+
+/** Submit a deletion request for a spark or call. Admin-only action. */
+export async function requestSparkDeletion(
+  targetType: 'spark' | 'call',
+  targetId: string,
+  targetTitle: string,
+  targetAuthorEntryNumber: string,
+  reason?: string
+): Promise<DeletionRequest | null> {
+  if (typeof window === "undefined") return null;
+
+  try {
+    const actorEntryNumber = getCurrentEntryNumber() || '';
+    const actorRole = getCurrentUserRole();
+    const actorName = getSession()?.name || actorEntryNumber;
+
+    if (actorRole !== 'admin' && actorRole !== 'operator') {
+      throw new Error("Only admins and operators can request deletions.");
+    }
+
+    // Operators don't need to request - they can delete directly
+    if (actorRole === 'operator') {
+      if (targetType === 'spark') {
+        await deleteSpark(targetId);
+      } else {
+        // connect-storage imports this module, so load deleteCall lazily to avoid a cycle
+        const { deleteCall: fsDeleteCall } = await import("./connect-storage");
+        fsDeleteCall(targetId);
+      }
+      return null;
+    }
+
+    const now = new Date().toISOString();
+    const requestId = `mod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    const deletionRequest: DeletionRequest = {
+      id: requestId,
+      targetType,
+      targetId,
+      targetTitle,
+      targetAuthorEntryNumber,
+      requestedByEntryNumber: actorEntryNumber,
+      requestedByName: actorName,
+      reason,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    // Write to Firestore
+    await setDoc(doc(db, "moderation_requests", requestId), stripUndefined(deletionRequest));
+
+    // Notify ALL operators
+    const operators = await getOperatorEntries();
+    for (const opEntry of operators) {
+      if (opEntry !== actorEntryNumber) {
+        await addNotification({
+          type: 'deletion-request',
+          recipientEntryNumber: opEntry,
+          actorEntryNumber,
+          actorName,
+          actorAvatarUrl: getSession()?.avatarUrl,
+          sparkId: targetType === 'spark' ? targetId : undefined,
+          callId: targetType === 'call' ? targetId : undefined,
+          callTitle: targetTitle,
+          moderationId: requestId,
+          createdAt: now,
+          read: false,
+        });
+      }
+    }
+
+    return deletionRequest;
+  } catch (err) {
+    console.error("Failed to request deletion:", err);
+    throw err;
+  }
+}
+
+/** Get all operator entry numbers (bootstrap + Firestore) */
+export async function getOperatorEntries(): Promise<string[]> {
+  const entries = new Set<string>();
+
+  // Add bootstrap operators
+  BOOTSTRAP_OPERATOR_ENTRIES.forEach((e) => entries.add(e));
+
+  // Add from Firestore
+  try {
+    const opsQuery = query(collection(db, "users"), where("role", "==", "operator"));
+    const snap = await getDocs(opsQuery);
+    snap.forEach((d) => entries.add(d.id));
+  } catch {
+    // Ignore errors, return what we have
+  }
+
+  return Array.from(entries);
+}
+
+/** Load all deletion requests from localStorage cache */
+export function loadDeletionRequests(): DeletionRequest[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem("sparks_moderation_requests_v1");
+    return raw ? (JSON.parse(raw) as DeletionRequest[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Subscribe to real-time deletion requests for operators */
+export function subscribeDeletionRequests(onUpdate: (requests: DeletionRequest[]) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+
+  try {
+    const requestsQuery = query(
+      collection(db, "moderation_requests"),
+      orderBy("createdAt", "desc"),
+      limit(50)
+    );
+
+    const unsub = onSnapshot(
+      requestsQuery,
+      (snapshot) => {
+        const remoteRequests: DeletionRequest[] = snapshot.docs.map((d) =>
+          stripUndefined({ ...(d.data() as DeletionRequest), id: d.id })
+        );
+        remoteRequests.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+        try {
+          localStorage.setItem("sparks_moderation_requests_v1", JSON.stringify(remoteRequests));
+        } catch {
+          // Ignore
+        }
+        onUpdate(remoteRequests);
+      },
+      (error) => {
+        console.error("[Moderation] Real-time listener error:", error);
+        onUpdate(loadDeletionRequests());
+      }
+    );
+
+    return unsub;
+  } catch (error) {
+    console.error("[Moderation] Failed to subscribe:", error);
+    onUpdate(loadDeletionRequests());
+    return () => {};
+  }
+}
+
+/** Resolve a deletion request (approve/reject). Operator-only. */
+export async function resolveDeletionRequest(
+  requestId: string,
+  action: 'approved' | 'rejected',
+  actorEntryNumber: string
+): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+
+  try {
+    const actorRole = getUserRoleFor(actorEntryNumber);
+    if (actorRole !== 'operator') {
+      throw new Error("Only operators can resolve deletion requests.");
+    }
+
+    const requestRef = doc(db, "moderation_requests", requestId);
+    const snap = await getDocFromFirestore(requestRef);
+    if (!snap.exists()) {
+      throw new Error("Deletion request not found.");
+    }
+
+    const request = snap.data() as DeletionRequest;
+    if (request.status !== 'pending') {
+      throw new Error("This request has already been resolved.");
+    }
+
+    const now = new Date().toISOString();
+    const actorName = getSession()?.name || actorEntryNumber;
+
+    if (action === 'approved') {
+      // Perform the actual deletion
+      if (request.targetType === 'spark') {
+        await deleteSpark(request.targetId);
+      } else {
+        const { deleteCall: fsDeleteCall } = await import("./connect-storage");
+        fsDeleteCall(request.targetId);
+      }
+
+      await setDoc(requestRef, stripUndefined({
+        status: 'approved',
+        resolvedByEntryNumber: actorEntryNumber,
+        resolvedAt: now,
+        updatedAt: now,
+      }), { merge: true });
+
+      // Notify the requesting admin
+      await addNotification({
+        type: 'deletion-approved',
+        recipientEntryNumber: request.requestedByEntryNumber,
+        actorEntryNumber,
+        actorName,
+        actorAvatarUrl: getSession()?.avatarUrl,
+        sparkId: request.targetType === 'spark' ? request.targetId : undefined,
+        callId: request.targetType === 'call' ? request.targetId : undefined,
+        callTitle: request.targetTitle,
+        moderationId: requestId,
+        createdAt: now,
+        read: false,
+      });
+    } else {
+      // Rejected
+      await setDoc(requestRef, stripUndefined({
+        status: 'rejected',
+        resolvedByEntryNumber: actorEntryNumber,
+        resolvedAt: now,
+        updatedAt: now,
+      }), { merge: true });
+
+      // Notify the requesting admin
+      await addNotification({
+        type: 'deletion-request',
+        recipientEntryNumber: request.requestedByEntryNumber,
+        actorEntryNumber,
+        actorName,
+        actorAvatarUrl: getSession()?.avatarUrl,
+        sparkId: request.targetType === 'spark' ? request.targetId : undefined,
+        callId: request.targetType === 'call' ? request.targetId : undefined,
+        callTitle: `${request.targetTitle} (rejected)`,
+        moderationId: requestId,
+        createdAt: now,
+        read: false,
+      });
+    }
+
+    return true;
+  } catch (err) {
+    console.error("Failed to resolve deletion request:", err);
+    throw err;
+  }
+}
+
+/** Load all chats for moderation (operator read-all-chats) — bypasses participant filter */
+export async function loadChatsForModeration(): Promise<Chat[]> {
+  if (typeof window === "undefined") return [];
+
+  try {
+    const chatsQuery = query(collection(db, "chats"));
+    const snap = await getDocs(chatsQuery);
+    const chats: Chat[] = [];
+    snap.forEach((d) => {
+      const data = d.data() as Record<string, unknown>;
+      if (!data || !Array.isArray(data.participants)) return;
+      if (data.status === "deleted") return;
+      const lm = (data.lastMessage || {}) as Partial<Chat["lastMessage"]>;
+      chats.push({
+        ...(data as Omit<Chat, "id">),
+        id: (data.id as string) || d.id,
+        updatedAt: toIsoString(data.updatedAt),
+        lastMessage: {
+          content: lm.content || "",
+          senderEntryNumber: lm.senderEntryNumber || "",
+          timestamp: toIsoString(lm.timestamp),
+          readBy: Array.isArray(lm.readBy) ? lm.readBy : [],
+        },
+      });
+    });
+    chats.sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime());
+    return chats;
+  } catch (err) {
+    console.error("Failed to load chats for moderation:", err);
+    return [];
+  }
+}
+
+/** Subscribe to ALL chats for operator moderation view */
+export function subscribeChatsForModeration(onUpdate: (chats: Chat[]) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+
+  try {
+    const chatsQuery = query(collection(db, "chats"));
+
+    const unsub = onSnapshot(
+      chatsQuery,
+      async (snapshot) => {
+        const remoteChats: Chat[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as Record<string, unknown>;
+          if (!data || !Array.isArray(data.participants)) return;
+          if (data.status === "deleted") return;
+          const lm = (data.lastMessage || {}) as Partial<Chat["lastMessage"]>;
+          remoteChats.push({
+            ...(data as Omit<Chat, "id">),
+            id: (data.id as string) || d.id,
+            updatedAt: toIsoString(data.updatedAt),
+            lastMessage: {
+              content: lm.content || "",
+              senderEntryNumber: lm.senderEntryNumber || "",
+              timestamp: toIsoString(lm.timestamp),
+              readBy: Array.isArray(lm.readBy) ? lm.readBy : [],
+            },
+          });
+        });
+
+        // Sort by updatedAt
+        remoteChats.sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime());
+
+        // Merge with local
+        const merged = mergeChatLists(loadChats(), remoteChats);
+        saveChatsList(merged);
+        onUpdate(merged);
+      },
+      (error) => {
+        console.error("[Moderation] Chats listener error:", error);
+        onUpdate(loadChats());
+      }
+    );
+
+    return unsub;
+  } catch (error) {
+    console.error("[Moderation] Failed to subscribe:", error);
+    onUpdate(loadChats());
+    return () => {};
+  }
+}
+
+/** Get all messages for a chat (read-only, no mark-as-read) — for operator chat viewer.
+ * Uses the local cache only; subscribeMessagesReadOnly fills it from Firestore. */
+export function loadAllMessagesForChat(chatId: string): Message[] {
+  return loadMessages(chatId);
+}
+
+/** Subscribe to messages for a chat (read-only mode - never marks as read) */
+export function subscribeMessagesReadOnly(chatId: string, onUpdate: (messages: Message[]) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+
+  try {
+    const messagesQuery = query(
+      collection(db, "messages"),
+      where("chatId", "==", chatId)
+    );
+
+    const unsub = onSnapshot(
+      messagesQuery,
+      (snapshot) => {
+        const remoteMsgs: Message[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as Record<string, unknown>;
+          remoteMsgs.push({
+            ...(data as Omit<Message, "id">),
+            id: (data.id as string) || d.id,
+            senderEntryNumber: normalizeEntry((data.senderEntryNumber as string) || ""),
+            readBy: Array.isArray(data.readBy) ? (data.readBy as string[]) : [],
+            createdAt: toIsoString(data.createdAt),
+          });
+        });
+
+        remoteMsgs.sort(
+          (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+        );
+
+        saveChatMessages(chatId, remoteMsgs);
+        onUpdate(remoteMsgs);
+      },
+      (error) => {
+        console.error("[Moderation] Messages listener error:", error);
+        onUpdate(loadAllMessagesForChat(chatId));
+      }
+    );
+
+    return unsub;
+  } catch (err) {
+    console.error("[Moderation] Failed to subscribe to messages:", err);
+    onUpdate(loadAllMessagesForChat(chatId));
+    return () => {};
+  }
 }

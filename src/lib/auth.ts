@@ -1,13 +1,171 @@
 import { Session, User } from '../types/index';
-import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, setDoc, onSnapshot, collection, query, where, getDocs, writeBatch } from 'firebase/firestore';
 import { db } from './firebase';
 import { getStorageInstance } from './firebase';
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
-import { propagateUserProfileChange } from './storage';
+import { propagateUserProfileChange, stripUndefined } from './storage';
 
 const SESSION_KEY = 'sparks_session';
 const ACCOUNTS_KEY = 'sparks_accounts';
 const LAST_ENTRY_KEY = 'sparks_last_entry';
+
+/* ---------------------------------------------------------------------------
+ * Roles — re-exported from ./roles so every module has one source of truth.
+ * See roles.ts for the bootstrap allow-list and why it lives separately.
+ * ------------------------------------------------------------------------- */
+
+export {
+  BOOTSTRAP_OPERATOR_ENTRIES,
+  isBootstrapOperator,
+  resolveRole,
+  normalizeRole,
+  getBlockedEntries,
+  isEntryBlocked,
+  setEntryBlocked,
+  getCurrentUserRole,
+  getUserRoleFor,
+  isOperator,
+  isModerator,
+  currentUserIsOperator,
+  isOperatorAuthor,
+  canEditAnyPost,
+  canDeleteAnyPost,
+  isModeratorEdit,
+} from './roles';
+
+import type { UserRole } from '../types/index';
+import {
+  resolveRole,
+  isBootstrapOperator,
+  getBlockedEntries,
+  setEntryBlocked,
+  isEntryBlocked,
+  getUserRoleFor,
+  isModerator,
+} from './roles';
+
+/* ---------------------------------------------------------------------------
+ * Operator management actions (role *mutations* stay here because they need
+ * the session/account helpers; pure role *queries* live in ./roles)
+ * ------------------------------------------------------------------------- */
+
+/**
+ * Promote or demote someone. Only operators should call this (UI gates it and
+ * the Firestore rules are permissive, so keep the guard here as the app-layer
+ * check). Bootstrap operators can never be demoted.
+ */
+export async function setUserRole(
+  targetEntryNumber: string,
+  role: UserRole,
+  actorEntryNumber: string
+): Promise<{ ok: boolean; error?: string }> {
+  const target = targetEntryNumber.trim().toUpperCase();
+  const actor = actorEntryNumber.trim().toUpperCase();
+  if (!target) return { ok: false, error: 'No account selected.' };
+  if (resolveRole(actor, getSession()?.role) !== 'operator') {
+    return { ok: false, error: 'Only operators can change roles.' };
+  }
+  if (isBootstrapOperator(target) && role !== 'operator') {
+    return { ok: false, error: 'Bootstrap operator accounts cannot be demoted.' };
+  }
+
+  try {
+    await setDoc(doc(db, 'users', target), { role, updatedAt: new Date().toISOString() }, { merge: true });
+  } catch (err) {
+    console.warn('[Roles] Firestore role update failed:', err);
+  }
+
+  const accounts = getStoredAccounts();
+  if (accounts[target]) {
+    accounts[target] = { ...accounts[target], role };
+    saveStoredAccounts(accounts);
+  }
+  const session = getSession();
+  if (session && session.entryNumber.toUpperCase() === target) {
+    updateSession({ role });
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('sparks:user-updated'));
+  }
+  return { ok: true };
+}
+
+/* True when the current user is an admin or an operator (alias for convenience). */
+export const currentUserIsModerator = isModerator;
+
+/** Ban or unban an account. Operator-only. */
+export async function setUserBanned(
+  targetEntryNumber: string,
+  banned: boolean,
+  actorEntryNumber: string
+): Promise<{ ok: boolean; error?: string }> {
+  const target = targetEntryNumber.trim().toUpperCase();
+  const actor = actorEntryNumber.trim().toUpperCase();
+  if (resolveRole(actor, getSession()?.role) !== 'operator') {
+    return { ok: false, error: 'Only operators can ban accounts.' };
+  }
+  if (isBootstrapOperator(target)) {
+    return { ok: false, error: 'Operator accounts cannot be banned.' };
+  }
+  setEntryBlocked(target, banned);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('sparks:user-updated'));
+  }
+  return { ok: true };
+}
+
+/**
+ * Permanently delete an account. Operator-only. Bootstrap operators are
+ * protected so the app can never lose both operators at once.
+ */
+export async function deleteUserAccount(
+  targetEntryNumber: string,
+  actorEntryNumber: string
+): Promise<{ ok: boolean; error?: string }> {
+  const target = targetEntryNumber.trim().toUpperCase();
+  const actor = actorEntryNumber.trim().toUpperCase();
+  if (resolveRole(actor, getSession()?.role) !== 'operator') {
+    return { ok: false, error: 'Only operators can delete accounts.' };
+  }
+  if (isBootstrapOperator(target)) {
+    return { ok: false, error: 'Operator accounts cannot be deleted.' };
+  }
+  if (target === actor) {
+    return { ok: false, error: 'You cannot delete your own account from the console.' };
+  }
+
+  try {
+    const { deleteDoc: fsDeleteDoc, collection: fsCollection, getDocs: fsGetDocs, query: fsQuery, where: fsWhere, writeBatch } = await import('firebase/firestore');
+    // Remove the user doc.
+    await fsDeleteDoc(doc(db, 'users', target));
+    // Remove their sparks, comments and notifications.
+    const collections: Array<[string, string]> = [
+      ['posts', 'authorEntryNumber'],
+      ['comments', 'authorEntryNumber'],
+      ['notifications', 'recipientEntryNumber'],
+    ];
+    for (const [name, field] of collections) {
+      const snap = await fsGetDocs(fsQuery(fsCollection(db, name), fsWhere(field, '==', target)));
+      const batch = writeBatch(db);
+      snap.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+  } catch (err) {
+    console.error('[Roles] Account deletion failed:', err);
+    return { ok: false, error: 'Could not delete the account. Please try again.' };
+  }
+
+  const accounts = getStoredAccounts();
+  if (accounts[target]) {
+    delete accounts[target];
+    saveStoredAccounts(accounts);
+  }
+  setEntryBlocked(target, false);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('sparks:user-updated'));
+  }
+  return { ok: true };
+}
 
 export const PASSWORD_MIN_LENGTH = 6;
 export const PASSWORD_MAX_LENGTH = 128;
@@ -31,6 +189,9 @@ export interface StoredAccount {
   bio?: string;
   password: string; // Local storage only - never sent to Firestore
   passwordHash?: string; // For cloud verification
+  role?: UserRole; // Cached role (bootstrap + Firestore)
+  /** Account suspended by an operator — login is blocked. */
+  banned?: boolean;
   joinedAt: string;
   lastLogin: string;
 }
@@ -278,6 +439,8 @@ export async function getRemoteUserData(entryNumber: string): Promise<{
   avatarUrl?: string;
   coverUrl?: string;
   bio?: string;
+  role?: UserRole;
+  banned?: boolean;
   joinedAt?: string;
   lastLogin?: string;
 } | null> {
@@ -313,11 +476,17 @@ export async function getRemoteUserData(entryNumber: string): Promise<{
           joinedAt?: string;
           createdAt?: string;
           updatedAt?: string;
+          banned?: boolean;
         };
         return {
           name: data.name || '',
           passwordHash: data.passwordHash,
           avatarUrl: data.avatarUrl,
+          coverUrl: data.coverUrl,
+          bio: data.bio,
+          // Bootstrap allow-list wins even for accounts created before it landed.
+          role: resolveRole(normalizedEntry, data.role),
+          banned: Boolean(data.banned),
           joinedAt: data.createdAt || data.joinedAt || new Date().toISOString(),
           lastLogin: data.updatedAt || data.lastLogin || new Date().toISOString(),
         };
@@ -384,11 +553,16 @@ export async function createSession(
   // Hash password for cloud verification (never store plain password in Firestore)
   const passwordHash = await hashPassword(password);
 
+  // Bootstrap allow-list grants operator rights the moment those entry numbers
+  // register for the first time. Everyone else starts as a plain user.
+  const role = resolveRole(normalizedEntry, null);
+
   const account: StoredAccount = {
     name: normalizedName,
     entryNumber: normalizedEntry,
     password, // Case-sensitive, localStorage only
     passwordHash, // For cloud verification
+    role,
     joinedAt: now,
     lastLogin: now,
   };
@@ -401,6 +575,7 @@ export async function createSession(
     name: account.name,
     entryNumber: account.entryNumber,
     password: account.password,
+    role,
     joinedAt: account.joinedAt,
     lastLogin: account.lastLogin,
   };
@@ -416,6 +591,7 @@ export async function createSession(
   const user: User & { passwordHash?: string } = {
     entryNumber: session.entryNumber,
     name: session.name,
+    role,
     stats: { postsCount: 0, followersCount: 0, followingCount: 0 },
     createdAt: session.joinedAt,
     updatedAt: session.lastLogin,
@@ -468,10 +644,11 @@ export async function loginReturningUser(
   const accounts = getStoredAccounts();
   let account = accounts[normalizedEntry];
   let isCloudLogin = false;
+  let remoteData: Awaited<ReturnType<typeof getRemoteUserData>> = null;
 
   // If no local account, check Firestore for cloud verification
   if (!account) {
-    const remoteData = await getRemoteUserData(normalizedEntry);
+    remoteData = await getRemoteUserData(normalizedEntry);
 
     if (!remoteData || !remoteData.passwordHash) {
       throw new Error('No account found for this Entry Number. Please register as a new user.');
@@ -492,6 +669,7 @@ export async function loginReturningUser(
       avatarUrl: remoteData.avatarUrl,
       coverUrl: remoteData.coverUrl,
       bio: remoteData.bio,
+      role: remoteData.role,
       joinedAt: remoteData.joinedAt || new Date().toISOString(),
       lastLogin: new Date().toISOString(),
     };
@@ -511,18 +689,36 @@ export async function loginReturningUser(
     }
   }
 
-  // If local login (not from cloud), check remote profile for name consistency
+  // Always consult the cloud copy so roles, bans and profile edits granted on
+  // another device are picked up here. Falls back to local cache when offline.
   if (!isCloudLogin && account) {
-    const remoteData = await getRemoteUserData(normalizedEntry);
-    if (remoteData && remoteData.name && remoteData.name.toLowerCase() !== account.name.toLowerCase()) {
-      // Update local name to match cloud
-      account = { ...account, name: remoteData.name };
+    remoteData = await getRemoteUserData(normalizedEntry);
+    if (remoteData) {
+      if (remoteData.name && remoteData.name.toLowerCase() !== account.name.toLowerCase()) {
+        account = { ...account, name: remoteData.name };
+      }
+      if (remoteData.role && remoteData.role !== account.role) {
+        account = { ...account, role: remoteData.role };
+      }
+      if (remoteData.avatarUrl !== undefined) account = { ...account, avatarUrl: remoteData.avatarUrl };
+      if (remoteData.coverUrl !== undefined) account = { ...account, coverUrl: remoteData.coverUrl };
+      if (remoteData.bio !== undefined) account = { ...account, bio: remoteData.bio };
     }
   }
 
+  // An operator can suspend access — blocked before any session is written.
+  const banned = Boolean(remoteData?.banned ?? account!.banned) || isEntryBlocked(normalizedEntry);
+  if (banned) {
+    throw new Error(
+      'This account has been suspended by an operator. You no longer have access to Sparks.'
+    );
+  }
+
   const now = new Date().toISOString();
+  const role = resolveRole(normalizedEntry, account!.role);
   const updatedAccount: StoredAccount = {
     ...account!,
+    role,
     lastLogin: now,
   };
   accounts[normalizedEntry] = updatedAccount;
@@ -536,10 +732,17 @@ export async function loginReturningUser(
     coverUrl: updatedAccount.coverUrl,
     bio: updatedAccount.bio,
     password: updatedAccount.password,
+    role,
     joinedAt: updatedAccount.joinedAt,
     lastLogin: updatedAccount.lastLogin,
   };
   localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+
+  // Make sure the cloud mirror carries the resolved role (e.g. the hard-coded
+  // operator entries whose docs predate this feature).
+  if (role !== 'user') {
+    void setDoc(doc(db, 'users', normalizedEntry), { role }, { merge: true }).catch(() => {});
+  }
 
   // Dispatch event to notify other components of session change
   if (typeof window !== 'undefined') {
@@ -599,6 +802,7 @@ export interface PublicProfile {
   avatarUrl?: string;
   coverUrl?: string;
   bio?: string;
+  role?: UserRole;
   joinedAt?: string;
 }
 
@@ -622,6 +826,7 @@ export function getAllPublicProfiles(): Record<string, PublicProfile> {
       avatarUrl: acc.avatarUrl,
       coverUrl: acc.coverUrl,
       bio: acc.bio,
+      role: resolveRole(entry, acc.role),
       joinedAt: acc.joinedAt,
     };
   }
@@ -668,11 +873,18 @@ export function getPublicProfile(entryNumber: string): PublicProfile | null {
       avatarUrl: acc.avatarUrl,
       coverUrl: acc.coverUrl,
       bio: acc.bio,
+      role: resolveRole(normalized, acc.role),
       joinedAt: acc.joinedAt,
     };
   }
   // Fall back to a profile previously synced from Firestore.
-  return getProfileCache()[normalized] || null;
+  const cached = getProfileCache()[normalized];
+  if (cached) return { ...cached, role: resolveRole(normalized, cached.role) };
+  // Accounts registered on another device may still be bootstrap operators.
+  if (isBootstrapOperator(normalized)) {
+    return { entryNumber: normalized, name: normalized, role: 'operator' };
+  }
+  return null;
 }
 
 /**
@@ -708,6 +920,7 @@ export async function fetchRemoteProfile(entryNumber: string): Promise<PublicPro
       avatarUrl: data.avatarUrl,
       coverUrl: data.coverUrl,
       bio: data.bio,
+      role: resolveRole(normalized, data.role),
       joinedAt: data.createdAt,
     };
     cacheProfile(normalized, profile);
@@ -777,6 +990,7 @@ export function updateUserProfile(
       avatarUrl: merged.avatarUrl,
       coverUrl: merged.coverUrl,
       bio: merged.bio,
+      role: resolveRole(normalized, merged.role),
       joinedAt: merged.joinedAt,
     });
   }
@@ -793,7 +1007,52 @@ export function updateUserProfile(
   } catch {
     // Ignore offline errors
   }
+
+  // Sync name/avatar to all user's posts in Firestore
+  if (cleanName !== undefined || updates.avatarUrl !== undefined) {
+    void syncPostsAuthorProfileToFirestore(normalized, {
+      name: cleanName,
+      avatarUrl: updates.avatarUrl,
+    });
+  }
+
   return updated;
+}
+
+/**
+ * Sync all user's posts (sparks) in Firestore when name/avatar changes.
+ * This ensures their posted content displays the updated name/avatar immediately.
+ */
+async function syncPostsAuthorProfileToFirestore(entryNumber: string, profileUpdates: { name?: string; avatarUrl?: string }): Promise<void> {
+  if (!profileUpdates.name && !profileUpdates.avatarUrl) return;
+
+  try {
+    const normalized = entryNumber.trim().toUpperCase();
+    if (!normalized) return;
+
+    // Query all posts by this author
+    const postsQuery = query(collection(db, "posts"), where("authorEntryNumber", "==", normalized));
+    const snapshot = await getDocs(postsQuery);
+
+    if (snapshot.empty) return;
+
+    const batch = writeBatch(db);
+    const now = new Date().toISOString();
+
+    snapshot.forEach((docSnap) => {
+      const docUpdates: Record<string, unknown> = {};
+
+      if (profileUpdates.name) docUpdates.authorName = profileUpdates.name;
+      if (profileUpdates.avatarUrl) docUpdates.authorAvatarUrl = profileUpdates.avatarUrl;
+      docUpdates.updatedAt = now;
+
+      batch.update(docSnap.ref, docUpdates);
+    });
+
+    await batch.commit();
+  } catch (err) {
+    console.warn("[Auth] Failed to sync posts author profile to Firestore:", err);
+  }
 }
 
 /**
@@ -922,6 +1181,7 @@ export async function syncAccountToCloud(
       coverUrl: account.coverUrl,
       bio: account.bio,
       passwordHash: account.passwordHash,
+      role: resolveRole(normalizedEntry, account.role),
       stats: { postsCount: 0, followersCount: 0, followingCount: 0 },
       createdAt: account.joinedAt,
       updatedAt: new Date().toISOString(),
@@ -961,13 +1221,14 @@ export function subscribeUserRealtime(
       (snapshot) => {
         if (!snapshot.exists()) return;
 
-        const data = snapshot.data() as User;
+        const data = snapshot.data() as User & { banned?: boolean };
         const profile: PublicProfile = {
           entryNumber: normalized,
           name: (data.name || "").trim() || normalized,
           avatarUrl: data.avatarUrl,
           coverUrl: data.coverUrl,
           bio: data.bio,
+          role: resolveRole(normalized, data.role),
           joinedAt: data.createdAt,
         };
 
@@ -983,8 +1244,31 @@ export function subscribeUserRealtime(
             avatarUrl: profile.avatarUrl,
             coverUrl: profile.coverUrl,
             bio: profile.bio,
+            role: profile.role,
           };
           saveStoredAccounts(accounts);
+        }
+
+        // Keep the active session's role in sync so a promote/demote made on
+        // another device takes effect here without re-logging in.
+        const session = getSession();
+        if (session && session.entryNumber.toUpperCase() === normalized) {
+          const nextRole = profile.role || "user";
+          if (session.role !== nextRole) {
+            updateSession({ role: nextRole });
+          }
+          if (data.banned) {
+            clearSession();
+          }
+        }
+
+        // Sync profile changes to all user's posts in Firestore
+        // (name/avatar updates need to propagate to posts they authored)
+        if ((profile.name !== normalized && profile.name) || profile.avatarUrl) {
+          void syncPostsAuthorProfileToFirestore(normalized, {
+            name: profile.name,
+            avatarUrl: profile.avatarUrl,
+          });
         }
 
         // Dispatch event for other tabs

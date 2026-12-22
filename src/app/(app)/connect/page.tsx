@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Plus, Search, MapPin, X, Users } from "lucide-react";
 import { Call, CallCategory, Session, JoinRequest } from "@/types/index";
-import { getSession } from "@/lib/auth";
+import { getSession, getCurrentUserRole, canDeleteAnyPost } from "@/lib/auth";
 import { CALL_CATEGORIES, PRESET_LOCATIONS, searchPresetLocations } from "@/lib/connect";
 import {
   loadActiveCalls,
@@ -162,10 +162,36 @@ export default function ConnectPage() {
     setShowCreateForm(true);
   };
 
-  const handleDeleteCall = (callId: string) => {
+  const handleDeleteCall = (callId: string, authorEntryNumber?: string) => {
+    if (!session) return;
+    const role = getCurrentUserRole();
+    const call = loadActiveCalls().find(c => c.id === callId);
+    const authorEntry = authorEntryNumber || call?.authorEntryNumber || "";
+    const deleteDecision = canDeleteAnyPost(role, authorEntry, session.entryNumber);
+
+    if (!deleteDecision.allowed && !deleteDecision.needsApproval) {
+      alert("You can only delete your own Calls.");
+      return;
+    }
+
+    if (deleteDecision.needsApproval) {
+      // Admin on someone else's call → request deletion
+      if (confirm("Request operator to delete this call?")) {
+        import("@/lib/storage").then(m =>
+          m.requestSparkDeletion('call', callId, call?.title || 'Call', authorEntry, "Requested by admin")
+        ).then(() => alert("Deletion request sent to operator"))
+          .catch((err: any) => alert(err.message || "Failed to request deletion"));
+      }
+      return;
+    }
+
     if (confirm("Delete this Call? This cannot be undone.")) {
-      deleteCallById(callId);
-      refreshCalls();
+      try {
+        deleteCallById(callId);
+        refreshCalls();
+      } catch (err) {
+        alert(err instanceof Error ? err.message : "An unexpected error occurred");
+      }
     }
   };
 
@@ -409,7 +435,7 @@ export default function ConnectPage() {
                 call={call}
                 onOpen={() => setSelectedCallId(call.id)}
                 onEdit={() => handleEditCall(call.id)}
-                onDelete={() => handleDeleteCall(call.id)}
+                onDelete={() => handleDeleteCall(call.id, call.authorEntryNumber)}
               />
             ))
           )}

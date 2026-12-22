@@ -1,3 +1,4 @@
+export type UserRole = 'user' | 'admin' | 'operator';
 export interface User {
   entryNumber: string;
   name: string;
@@ -6,6 +7,7 @@ export interface User {
   bio?: string;
   batch?: string;
   department?: string;
+  role?: UserRole; // Role-based access: 'user', 'admin', 'operator'
   stats: { postsCount: number; followersCount: number; followingCount: number };
   createdAt: string;
   updatedAt: string;
@@ -26,6 +28,10 @@ export interface Spark {
   commentsCount: number;
   sharesCount: number;
   savesCount: number;
+  /** Entry number of a moderator who edited this spark (not the author). */
+  editedBy?: string;
+  /** Role of that moderator — 'admin' shows the "edited by admin" note. */
+  editedByRole?: UserRole;
   createdAt: string;
   updatedAt: string;
 }
@@ -85,7 +91,9 @@ export interface Message {
 export interface Notification {
   id: string;
   recipientEntryNumber: string;
-  type: 'like' | 'comment' | 'follow' | 'message' | 'mention' | 'join-request' | 'request-accepted' | 'request-ignored' | 'call-expired';
+  type: 'like' | 'comment' | 'follow' | 'message' | 'mention' | 'join-request' | 'request-accepted' | 'request-ignored' | 'call-expired'
+    /* Moderation notifications (operator/admin actions) */
+    | 'spark-edited' | 'deletion-request' | 'deletion-approved' | 'account-banned';
   actorEntryNumber: string;
   actorName: string;
   actorAvatarUrl?: string;
@@ -95,8 +103,30 @@ export interface Notification {
   commentId?: string;
   chatId?: string;
   requestId?: string; // For join-request: the JoinRequest ID to act on
+  /** Moderation request id for deletion-request / deletion-approved types. */
+  moderationId?: string;
   read: boolean;
   createdAt: string;
+}
+
+/**
+ * Admin-initiated deletion that needs operator approval.
+ * Stored at moderation_requests/<id> — never applied until an operator approves.
+ */
+export interface DeletionRequest {
+  id: string;
+  targetType: 'spark' | 'call';
+  targetId: string;
+  targetTitle: string;
+  targetAuthorEntryNumber: string;
+  requestedByEntryNumber: string;
+  requestedByName: string;
+  reason?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  resolvedByEntryNumber?: string;
+  resolvedAt?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface Session {
@@ -106,6 +136,7 @@ export interface Session {
   coverUrl?: string;
   bio?: string;
   password?: string;
+  role?: UserRole; // Role-based access: 'user', 'admin', 'operator'
   joinedAt: string;
   lastLogin: string;
 }
@@ -179,6 +210,12 @@ export interface Call {
   authorEntryNumber: string;
   authorName: string;
   authorAvatarUrl?: string;
+  /** Role of the call author — used for developer tint on call cards. */
+  authorRole?: UserRole;
+  /** Entry number of a moderator who edited this call (not the author). */
+  editedBy?: string;
+  /** Role of that moderator — 'admin' shows the "edited by admin" note. */
+  editedByRole?: UserRole;
   category: CallCategory;
   title: string;
   description?: string;

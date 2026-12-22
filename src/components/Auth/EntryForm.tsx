@@ -16,6 +16,7 @@ import {
   validateEntryForm,
   validatePasswordRules,
   validateEntryNumberStrict,
+  isEntryBlocked,
 } from "@/lib/auth";
 import { PasswordInput } from "./PasswordInput";
 import { PasswordSetup } from "./PasswordSetup";
@@ -283,6 +284,18 @@ export function EntryForm() {
     const existingLocal = normalizedEntry
       ? getStoredAccount(normalizedEntry)
       : null;
+
+    // Block re-registration of a banned entry number
+    if (normalizedEntry && isEntryBlocked(normalizedEntry)) {
+      setDuplicateEntry(normalizedEntry);
+      setErrors({
+        name: "",
+        entryNumber: `This entry number has been blocked by an operator. You cannot register with this number.`,
+        password: "",
+        submit: "",
+      });
+      return;
+    }
 
     if (!validation.isValid || existingLocal) {
       setDuplicateEntry(existingLocal ? normalizedEntry : null);

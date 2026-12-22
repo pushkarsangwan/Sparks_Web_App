@@ -198,6 +198,7 @@ export function CallDetail({ callId, session, onClose }: CallDetailProps) {
         targetName: call.authorName,
       });
       onClose();
+      // Ensure the chat is created before navigation
       router.push(`/chat?chatId=${encodeURIComponent(chat.id)}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not open chat.");
@@ -217,6 +218,7 @@ export function CallDetail({ callId, session, onClose }: CallDetailProps) {
         targetName: participantName,
       });
       onClose();
+      // Ensure the chat is created before navigation
       router.push(`/chat?chatId=${encodeURIComponent(chat.id)}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not open chat.");

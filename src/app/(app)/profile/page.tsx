@@ -15,8 +15,11 @@ import {
   PublicProfile,
   subscribeUserRealtime,
   updateSession,
+  getCurrentUserRole,
+  isOperatorAuthor,
+  canDeleteAnyPost,
 } from "@/lib/auth";
-import { loadSparks, loadSavedSparkIds, deleteSpark } from "@/lib/storage";
+import { loadSparks, loadSavedSparkIds, deleteSpark, requestSparkDeletion } from "@/lib/storage";
 import { Avatar } from "@/components/UI/Avatar";
 import { Button } from "@/components/UI/Button";
 import { Textarea } from "@/components/UI/Textarea";
@@ -491,8 +494,11 @@ export default function ProfilePage() {
 
           {/* Identity */}
           <div className="mt-3">
-            <h2 className="text-xl font-semibold text-[var(--fg)] font-[family-name:var(--font-space-grotesk)]">
+            <h2 className="text-xl font-semibold text-[var(--fg)] font-[family-name:var(--font-space-grotesk)] flex items-center gap-2">
               {user.name}
+              {isOperatorAuthor(user.entryNumber) && (
+                <span className="text-[var(--spark-gold)] text-lg" aria-label="Developer">👑</span>
+              )}
             </h2>
             <p className="text-sm text-[var(--fg-muted)] font-mono">{user.entryNumber}</p>
 
@@ -621,20 +627,48 @@ export default function ProfilePage() {
                     )}
                   </div>
 
-                  {/* Delete button - only for own profile */}
-                  {isOwnProfile && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setShowDeleteConfirm(spark.id);
-                      }}
-                      className="opacity-0 group-hover:opacity-100 p-1.5 rounded text-[var(--fg-muted)] hover:text-[var(--error)] hover:bg-[var(--surface)] transition-all cursor-pointer shrink-0"
-                      aria-label={`Delete ${spark.title}`}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
+                  {/* Delete / request-deletion — role aware */}
+                  {(() => {
+                    if (!session) return null;
+                    const role = getCurrentUserRole();
+                    const deleteDecision = canDeleteAnyPost(role, spark.authorEntryNumber, session.entryNumber);
+                    if (!deleteDecision.allowed && !deleteDecision.needsApproval) return null;
+                    if (deleteDecision.needsApproval) {
+                      // Admin on someone else's post → "Request deletion"
+                      return (
+                        <button
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            try {
+                              await requestSparkDeletion('spark', spark.id, spark.title, spark.authorEntryNumber, "Requested by admin");
+                              alert("Deletion request sent to operator");
+                            } catch (err: any) {
+                              alert(err.message || "Failed to request deletion");
+                            }
+                          }}
+                          className="opacity-0 group-hover:opacity-100 p-1.5 rounded text-[var(--fg-muted)] hover:text-[var(--error)] hover:bg-[var(--surface)] transition-all cursor-pointer shrink-0"
+                          aria-label={`Request deletion of ${spark.title}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      );
+                    }
+                    // Owner or operator → Delete
+                    return (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setShowDeleteConfirm(spark.id);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-1.5 rounded text-[var(--fg-muted)] hover:text-[var(--error)] hover:bg-[var(--surface)] transition-all cursor-pointer shrink-0"
+                        aria-label={`Delete ${spark.title}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    );
+                  })()}
                 </div>
 
                 {/* Stats row */}
