@@ -110,7 +110,7 @@ export default function NotificationsPage() {
 
   // Handle Accept/Ignore for join requests directly from notification
   const handleAcceptRequest = useCallback(
-    (notification: Notification, e: React.MouseEvent) => {
+    async (notification: Notification, e: React.MouseEvent) => {
       e.stopPropagation();
       if (!notification.requestId || !notification.callId) return;
 
@@ -130,27 +130,40 @@ export default function NotificationsPage() {
       if (processingAccept.has(requestId)) return; // Already processing
       setProcessingAccept(prev => new Set(prev).add(requestId));
 
-      // Optimistically remove the notification
+      // Optimistic remove - will be synced by real-time listener
       setNotifications(prev => prev.filter(n => n.id !== notification.id));
 
-      updateJoinRequest(requestId, "accepted");
-      toast.success("Request accepted");
+      try {
+        // Await the actual update so Firestore sync completes before UI refresh
+        updateJoinRequest(requestId, "accepted");
+        toast.success("Request accepted");
 
-      // Refresh after a short delay to sync with storage
-      setTimeout(() => {
+        // Refresh from storage after sync completes
+        setTimeout(() => {
+          setNotifications(loadNotifications());
+          setProcessingAccept(prev => {
+            const next = new Set(prev);
+            next.delete(requestId);
+            return next;
+          });
+        }, 300);
+      } catch (err) {
+        console.error("Failed to accept request:", err);
+        toast.error("Failed to accept request");
+        // Restore notification on error
         setNotifications(loadNotifications());
         setProcessingAccept(prev => {
           const next = new Set(prev);
           next.delete(requestId);
           return next;
         });
-      }, 500);
+      }
     },
     []
   );
 
   const handleIgnoreRequest = useCallback(
-    (notification: Notification, e: React.MouseEvent) => {
+    async (notification: Notification, e: React.MouseEvent) => {
       e.stopPropagation();
       if (!notification.requestId || !notification.callId) return;
 
@@ -159,21 +172,33 @@ export default function NotificationsPage() {
       if (processingIgnore.has(requestId)) return; // Already processing
       setProcessingIgnore(prev => new Set(prev).add(requestId));
 
-      // Optimistically remove the notification
+      // Optimistic remove - will be synced by real-time listener
       setNotifications(prev => prev.filter(n => n.id !== notification.id));
 
-      updateJoinRequest(requestId, "ignored");
-      toast.info("Request ignored");
+      try {
+        updateJoinRequest(requestId, "ignored");
+        toast.info("Request ignored");
 
-      // Refresh after a short delay to sync with storage
-      setTimeout(() => {
+        // Refresh from storage after sync completes
+        setTimeout(() => {
+          setNotifications(loadNotifications());
+          setProcessingIgnore(prev => {
+            const next = new Set(prev);
+            next.delete(requestId);
+            return next;
+          });
+        }, 300);
+      } catch (err) {
+        console.error("Failed to ignore request:", err);
+        toast.error("Failed to ignore request");
+        // Restore notification on error
         setNotifications(loadNotifications());
         setProcessingIgnore(prev => {
           const next = new Set(prev);
           next.delete(requestId);
           return next;
         });
-      }, 500);
+      }
     },
     []
   );

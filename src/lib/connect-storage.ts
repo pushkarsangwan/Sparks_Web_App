@@ -566,7 +566,7 @@ export function canMessageInCall(call: Call, entryNumber: string): boolean {
   return loadAcceptedRequestsForCall(call.id).some((r) => r.requesterEntryNumber === normalized);
 }
 
-export function updateJoinRequest(requestId: string, status: RequestStatus): JoinRequest | null {
+export async function updateJoinRequest(requestId: string, status: RequestStatus): Promise<JoinRequest | null> {
   const requests = loadAllRequests();
   const index = requests.findIndex((r) => r.id === requestId);
   if (index === -1) return null;

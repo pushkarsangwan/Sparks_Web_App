@@ -143,7 +143,7 @@ export function CallDetail({ callId, session, onClose }: CallDetailProps) {
     refresh();
   };
 
-  const handleAcceptRequest = (requestId: string) => {
+  const handleAcceptRequest = async (requestId: string) => {
     // Optimistic UI: disable button immediately and remove from pending list
     if (processingAccept.has(requestId)) return; // Already processing
     setProcessingAccept(prev => new Set(prev).add(requestId));
@@ -151,20 +151,24 @@ export function CallDetail({ callId, session, onClose }: CallDetailProps) {
     // Optimistically update local state - filter out the request from pending
     setRequests(prev => prev.filter(r => r.id !== requestId));
 
-    updateJoinRequest(requestId, "accepted");
-    refresh();
-
-    // Re-enable after a short delay
-    setTimeout(() => {
-      setProcessingAccept(prev => {
-        const next = new Set(prev);
-        next.delete(requestId);
-        return next;
-      });
-    }, 500);
+    try {
+      await updateJoinRequest(requestId, "accepted");
+      refresh();
+    } catch (err) {
+      console.error("Failed to accept request:", err);
+    } finally {
+      // Re-enable after a short delay
+      setTimeout(() => {
+        setProcessingAccept(prev => {
+          const next = new Set(prev);
+          next.delete(requestId);
+          return next;
+        });
+      }, 300);
+    }
   };
 
-  const handleIgnoreRequest = (requestId: string) => {
+  const handleIgnoreRequest = async (requestId: string) => {
     // Optimistic UI: disable button immediately and remove from pending list
     if (processingIgnore.has(requestId)) return; // Already processing
     setProcessingIgnore(prev => new Set(prev).add(requestId));
@@ -172,17 +176,21 @@ export function CallDetail({ callId, session, onClose }: CallDetailProps) {
     // Optimistically update local state - filter out the request from pending
     setRequests(prev => prev.filter(r => r.id !== requestId));
 
-    updateJoinRequest(requestId, "ignored");
-    refresh();
-
-    // Re-enable after a short delay
-    setTimeout(() => {
-      setProcessingIgnore(prev => {
-        const next = new Set(prev);
-        next.delete(requestId);
-        return next;
-      });
-    }, 500);
+    try {
+      await updateJoinRequest(requestId, "ignored");
+      refresh();
+    } catch (err) {
+      console.error("Failed to ignore request:", err);
+    } finally {
+      // Re-enable after a short delay
+      setTimeout(() => {
+        setProcessingIgnore(prev => {
+          const next = new Set(prev);
+          next.delete(requestId);
+          return next;
+        });
+      }, 300);
+    }
   };
 
   const handleMessageCreator = async () => {
