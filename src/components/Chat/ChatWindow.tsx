@@ -26,6 +26,7 @@ import {
   mergeMessageLists,
   toggleMessageReaction,
   subscribeMessagesRealtime,
+  checkChatRateLimit,
 } from "@/lib/storage";
 import { emitRealtimeEvent, subscribeChatRealtime } from "@/lib/realtime";
 import { Avatar } from "@/components/UI/Avatar";
@@ -270,6 +271,16 @@ export function ChatWindow({
     setReplyingTo(null);
     setShowEmoji(false);
     setError("");
+
+    // ENFORCE RATE LIMIT - Critical for preventing spam with 2000 users
+    if (!checkChatRateLimit(chat.id)) {
+      setError("Please wait before sending more messages. (Rate limit: 30 messages/min)");
+      // Restore draft for user
+      setDraft(contentToSend);
+      setPendingMedia(mediaToSend);
+      setReplyingTo(replyToSend);
+      return;
+    }
 
     try {
       await appendChatMessage({

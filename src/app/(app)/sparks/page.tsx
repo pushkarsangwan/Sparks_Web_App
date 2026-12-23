@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Spark, Session } from "@/types/index";
 import { CATEGORIES, SEED_SPARKS } from "@/lib/constants";
-import { loadSparks, toggleSparkLike, toggleSavedSpark, loadSavedSparkIds, startOrOpenSparkChat, appendChatMessage, subscribeSparksRealtime, subscribeChatsRealtime, normalizeEntry, loadChats } from "@/lib/storage";
+import { loadSparks, toggleSparkLike, toggleSavedSpark, loadSavedSparkIds, startOrOpenSparkChat, appendChatMessage, subscribeSparksRealtime, subscribeChatsRealtime, normalizeEntry, loadChats, checkChatRateLimit } from "@/lib/storage";
 import { toast } from "sonner";
 import { getSession } from "@/lib/auth";
 import { SparkCard } from "@/components/Sparks/SparkCard";
@@ -152,6 +152,13 @@ export default function SparksPage() {
         spark: sendToSpark,
       });
     } else {
+      // Rate limiting check for spark share
+      if (!checkChatRateLimit(chat.id)) {
+        // Could show toast, but silently fail for now
+        setSendToSpark(null);
+        return;
+      }
+
       // Send the spark as a message in the selected existing chat
       const sparkPreview = {
         id: sendToSpark.id,
@@ -160,7 +167,7 @@ export default function SparksPage() {
         authorName: sendToSpark.authorName,
       };
 
-      appendChatMessage({
+      await appendChatMessage({
         chatId: chat.id,
         senderEntryNumber: session.entryNumber,
         senderName: session.name,

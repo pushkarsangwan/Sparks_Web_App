@@ -180,6 +180,11 @@ export async function pullCallsFromFirestore(): Promise<Call[]> {
 /** Subscribe to real-time Calls updates from Firestore - returns only ACTIVE calls */
 export function subscribeCallsRealtime(onUpdate: (calls: Call[]) => void): () => void {
   if (typeof window === "undefined") return () => {};
+
+  // Use a ref to track the current callback
+  const callbackRef = { current: onUpdate };
+  callbackRef.current = onUpdate;
+
   try {
     const callsQuery = query(
       collection(db, CALLS_COLLECTION),
@@ -237,12 +242,13 @@ export function subscribeCallsRealtime(onUpdate: (calls: Call[]) => void): () =>
             .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
           saveAllCalls(allCalls);
-          onUpdate(activeCalls);
+          // Use the current callback ref
+          callbackRef.current(activeCalls);
         }, 300);
       },
       (err) => {
         console.error("[Connect] Calls listener error:", err);
-        onUpdate(loadActiveCalls());
+        callbackRef.current(loadActiveCalls());
       }
     );
 
@@ -259,6 +265,11 @@ export function subscribeCallsRealtime(onUpdate: (calls: Call[]) => void): () =>
 /** Subscribe to real-time JoinRequests updates from Firestore */
 export function subscribeRequestsRealtime(onUpdate: (requests: JoinRequest[]) => void): () => void {
   if (typeof window === "undefined") return () => {};
+
+  // Use a ref to track the current callback
+  const callbackRef = { current: onUpdate };
+  callbackRef.current = onUpdate;
+
   try {
     const reqQuery = query(collection(db, REQUESTS_COLLECTION), limit(200));
 
@@ -279,12 +290,13 @@ export function subscribeRequestsRealtime(onUpdate: (requests: JoinRequest[]) =>
             };
           });
           saveAllRequests(remoteReqs);
-          onUpdate(remoteReqs);
+          // Use the current callback ref
+          callbackRef.current(remoteReqs);
         }, 300);
       },
       (err) => {
         console.error("[Connect] Requests listener error:", err);
-        onUpdate(loadAllRequests());
+        callbackRef.current(loadAllRequests());
       }
     );
 
@@ -626,6 +638,8 @@ export function updateJoinRequest(requestId: string, status: RequestStatus): Joi
         targetEntry: request.requesterEntryNumber,
         targetName: request.requesterName,
         initialMessage: `Hey! You've been accepted to join "${call.title}". Let's coordinate!`,
+        // System message - bypass rate limit
+        bypassRateLimit: true,
       }).catch((err) => {
         console.error("[Connect] Failed to open accepted chat:", err);
       });

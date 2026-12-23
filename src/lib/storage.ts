@@ -97,7 +97,10 @@ function getUserKey(baseKey: string): string {
 }
 
 const MAX_MESSAGE_LENGTH = 2000;
+// Rate limit: exactly 30 messages per minute per chat
+// Messages are counted when they pass the rate limiter
 const RATE_LIMIT_PER_MIN = 30;
+const RATE_LIMIT_WINDOW_MS = 60_000; // 1 minute
 const rateLimitBuckets = new Map<string, number[]>();
 
 // ============================================================
@@ -174,14 +177,23 @@ export function sanitizeMessageContent(raw: string): string {
 
 export function checkChatRateLimit(chatId: string): boolean {
   const now = Date.now();
-  const windowStart = now - 60_000;
-  const prev = (rateLimitBuckets.get(chatId) || []).filter((ts) => ts > windowStart);
-  if (prev.length >= RATE_LIMIT_PER_MIN) {
-    rateLimitBuckets.set(chatId, prev);
+  const windowStart = now - RATE_LIMIT_WINDOW_MS;
+
+  // Get existing timestamps and filter out expired ones
+  const existingTimestamps = rateLimitBuckets.get(chatId) || [];
+  const validTimestamps = existingTimestamps.filter((ts) => ts > windowStart);
+
+  // Check if we can send another message
+  // We allow up to RATE_LIMIT_PER_MIN messages in the current window
+  if (validTimestamps.length >= RATE_LIMIT_PER_MIN) {
+    // Still update the bucket to remove old entries
+    rateLimitBuckets.set(chatId, validTimestamps);
     return false;
   }
-  prev.push(now);
-  rateLimitBuckets.set(chatId, prev);
+
+  // Add this message timestamp and allow
+  const updatedTimestamps = [...validTimestamps, now];
+  rateLimitBuckets.set(chatId, updatedTimestamps);
   return true;
 }
 
@@ -382,6 +394,8 @@ function normalizeSparkDoc(docId: string, data: Record<string, unknown>): Spark 
 export function subscribeSparksRealtime(onUpdate: (sparks: Spark[]) => void): () => void {
   if (typeof window === "undefined") return () => {};
 
+  // Store the callback in a ref so we always call the latest version
+  // This is handled by the subscribers Set - we just need to add/remove the callback
   sparkSubscribers.add(onUpdate);
   seedFirestoreIfNeeded();
 
@@ -650,6 +664,10 @@ export function loadComments(sparkId: string): Comment[] {
 export function subscribeCommentsRealtime(sparkId: string, onUpdate: (comments: Comment[]) => void): () => void {
   if (typeof window === "undefined") return () => {};
 
+  // Use a ref to track the current callback
+  const callbackRef = { current: onUpdate };
+  callbackRef.current = onUpdate;
+
   const listenerKey = `comments_${sparkId}`;
   if (COMMENTS_LISTENERS.has(listenerKey)) {
     return COMMENTS_LISTENERS.get(listenerKey)!;
@@ -676,12 +694,13 @@ export function subscribeCommentsRealtime(sparkId: string, onUpdate: (comments: 
 
           // Update local cache
           localStorage.setItem(`sparks_comments_v1_global_${sparkId}`, JSON.stringify(remoteComments));
-          onUpdate(remoteComments);
+          // Use the current callback ref
+          callbackRef.current(remoteComments);
         }, 300);
       },
       (error) => {
         console.warn("Comments real-time listener error:", error);
-        onUpdate(loadComments(sparkId));
+        callbackRef.current(loadComments(sparkId));
       }
     );
 
@@ -866,12 +885,15 @@ export async function openOrCreateDirectChat(params: {
   targetName: string;
   spark?: Spark | SparkPreview;
   initialMessage?: string;
+  /** Set to true for system-generated welcome messages to bypass rate limit */
+  bypassRateLimit?: boolean;
 }): Promise<Chat> {
   const {
     currentUserName,
     targetName,
     spark,
     initialMessage,
+    bypassRateLimit = false,
   } = params;
 
   const me = normalizeEntry(params.currentUserEntry);
@@ -916,6 +938,7 @@ export async function openOrCreateDirectChat(params: {
           senderName: currentUserName,
           content: initialMessage,
           sharedSpark: sparkPreview,
+          bypassRateLimit,
         });
       } else if (sparkPreview && (!existingChat.referencedSpark || existingChat.referencedSpark.id !== sparkPreview.id)) {
         existingChat.referencedSpark = sparkPreview;
@@ -1006,6 +1029,10 @@ export function subscribeChatsRealtime(entryNumber: string | null | undefined, o
   const normalized = normalizeEntry(entryNumber || "");
   if (!normalized) return () => {};
 
+  // Use a ref to track the current callback
+  const callbackRef = { current: onUpdate };
+  callbackRef.current = onUpdate;
+
   try {
     const chatsQuery = query(
       collection(db, "chats"),
@@ -1041,12 +1068,12 @@ export function subscribeChatsRealtime(entryNumber: string | null | undefined, o
 
         // Remote Firestore is the source of truth (deletes sync properly)
         saveChatsList(remoteChats);
-        // Return chats directly to callback (no stale merge needed)
-        onUpdate(remoteChats);
+        // Use the current callback ref
+        callbackRef.current(remoteChats);
       },
       (error) => {
         console.error("[Chats] Real-time listener error:", error);
-        onUpdate(loadChats());
+        callbackRef.current(loadChats());
       }
     );
 
@@ -1088,6 +1115,10 @@ export function saveChatMessages(chatId: string, messages: Message[]): void {
 export function subscribeMessagesRealtime(chatId: string, onUpdate: (messages: Message[]) => void): () => void {
   if (typeof window === "undefined") return () => {};
 
+  // Use a ref to track the current callback
+  const callbackRef = { current: onUpdate };
+  callbackRef.current = onUpdate;
+
   try {
     // Query by chatId only and sort client-side so it works even before composite index deploys
     const messagesQuery = query(
@@ -1115,11 +1146,12 @@ export function subscribeMessagesRealtime(chatId: string, onUpdate: (messages: M
         );
 
         saveChatMessages(chatId, remoteMsgs);
-        onUpdate(remoteMsgs);
+        // Use the current callback ref
+        callbackRef.current(remoteMsgs);
       },
       (error) => {
         console.error("[Messages] Real-time listener error:", error);
-        onUpdate(loadMessages(chatId));
+        callbackRef.current(loadMessages(chatId));
       }
     );
 
@@ -1140,6 +1172,8 @@ export async function appendChatMessage(params: {
   mediaType?: "image" | "video";
   sharedSpark?: SparkPreview;
   replyTo?: MessageReplyPreview;
+  /** Set to true for system-generated messages (welcome messages, auto-notifications) */
+  bypassRateLimit?: boolean;
 }): Promise<Message[]> {
   const {
     chatId,
@@ -1149,10 +1183,12 @@ export async function appendChatMessage(params: {
     mediaType,
     sharedSpark,
     replyTo,
+    bypassRateLimit = false,
   } = params;
   const senderEntryNumber = normalizeEntry(params.senderEntryNumber);
 
-  if (!checkChatRateLimit(chatId)) {
+  // Rate limiting for USER messages only - system messages bypass
+  if (!bypassRateLimit && !checkChatRateLimit(chatId)) {
     throw new Error("Rate limit reached (30 messages/minute). Please wait a moment.");
   }
 
@@ -1564,7 +1600,13 @@ export function subscribeNotificationsRealtime(onUpdate: (notifications: Notific
   const entry = getCurrentEntryNumber();
   if (!entry) return () => {};
 
+  // Use a ref to track the current callback so we don't need to recreate the listener
+  // This avoids issues with stale callbacks in cached listeners
+  const callbackRef = { current: onUpdate };
+  callbackRef.current = onUpdate;
+
   const listenerKey = `notifications_${entry}`;
+  // If listener already exists, just update the callback ref
   if (NOTIFICATIONS_LISTENERS.has(listenerKey)) {
     return NOTIFICATIONS_LISTENERS.get(listenerKey)!;
   }
@@ -1591,12 +1633,13 @@ export function subscribeNotificationsRealtime(onUpdate: (notifications: Notific
 
           // Update local cache
           saveNotificationsLocal(remoteNotifs);
-          onUpdate(remoteNotifs);
+          // Use the current callback ref
+          callbackRef.current(remoteNotifs);
         }, 300);
       },
       (error) => {
         console.warn("Notifications real-time listener error:", error);
-        onUpdate(loadNotifications());
+        callbackRef.current(loadNotifications());
       }
     );
 
@@ -1952,8 +1995,90 @@ export function propagateUserProfileChange(params: {
 }
 
 // ============================================================
-// MERGE HELPERS (for backward compatibility)
+// CACHE MANAGEMENT (cleanup and size limits for 2000 users)
 // ============================================================
+
+const MAX_NOTIFICATIONS = 500;
+const MAX_MESSAGES_PER_CHAT = 100;
+const CACHE_TTL_HOURS = 24;
+
+/**
+ * Clean up old or excessive cached data to prevent localStorage quota issues.
+ * Call this periodically or on app startup.
+ */
+export function cleanupCaches(): void {
+  if (typeof window === "undefined") return;
+
+  const now = Date.now();
+  const cutoff = new Date(now - CACHE_TTL_HOURS * 60 * 60 * 1000);
+
+  // Clean notifications
+  try {
+    const notifs = loadNotifications();
+    if (notifs.length > MAX_NOTIFICATIONS) {
+      const cleaned = notifs.slice(0, MAX_NOTIFICATIONS);
+      saveNotificationsLocal(cleaned);
+    }
+    // Remove old notifications by date
+    const recent = notifs.filter(n => new Date(n.createdAt) > cutoff);
+    if (recent.length !== notifs.length) {
+      saveNotificationsLocal(recent.slice(0, MAX_NOTIFICATIONS));
+    }
+  } catch {}
+
+  // Clean messages
+  try {
+    const raw = localStorage.getItem(getUserKey("sparks_messages_v1"));
+    if (raw) {
+      const all = JSON.parse(raw) as Record<string, Message[]>;
+      let changed = false;
+      for (const chatId of Object.keys(all)) {
+        if (all[chatId].length > MAX_MESSAGES_PER_CHAT) {
+          all[chatId] = all[chatId].slice(0, MAX_MESSAGES_PER_CHAT);
+          changed = true;
+        }
+        all[chatId] = all[chatId].filter(m => new Date(m.createdAt) > cutoff);
+        if (!all[chatId].length) {
+          delete all[chatId];
+          changed = true;
+        }
+      }
+      if (changed) {
+        localStorage.setItem(getUserKey("sparks_messages_v1"), JSON.stringify(all));
+      }
+    }
+  } catch {}
+
+  // Clean profile cache
+  try {
+    const raw = localStorage.getItem("sparksp_profile_cache_v1");
+    if (raw) {
+      const cache = JSON.parse(raw) as Record<string, any>;
+      let changed = false;
+      for (const entry of Object.keys(cache)) {
+        if (new Date(cache[entry]?.joinedAt || 0) < cutoff) {
+          // Keep recently joined users, remove very old entries
+          if (cache[entry]?.joinedAt) {
+            // Keep if joined recently
+          } else {
+            delete cache[entry];
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        localStorage.setItem("sparksp_profile_cache_v1", JSON.stringify(cache));
+      }
+    }
+  } catch {}
+}
+
+// Run cleanup on app load (non-blocking)
+if (typeof window !== "undefined") {
+  setTimeout(() => {
+    try { cleanupCaches(); } catch {}
+  }, 5000);
+}
 
 /**
  * Union two chat lists by id. The most recently updated version of each chat

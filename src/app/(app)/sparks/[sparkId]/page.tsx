@@ -11,6 +11,7 @@ import {
   startOrOpenSparkChat,
   updateSpark,
   appendChatMessage,
+  checkChatRateLimit,
 } from "@/lib/storage";
 import { getSession, getPublicProfile, getCurrentUserRole, canEditAnyPost, canDeleteAnyPost, isOperatorAuthor } from "@/lib/auth";
 import { CATEGORIES } from "@/lib/constants";
@@ -140,6 +141,13 @@ export default function SparkDetailPage() {
         spark: sendToSpark,
       });
     } else {
+      // Rate limiting check for spark share
+      if (!checkChatRateLimit(chat.id)) {
+        // Could show toast, but silently fail for now
+        setSendToSpark(null);
+        return;
+      }
+
       // Send the spark as a message in the selected existing chat
       const sparkPreview = {
         id: sendToSpark.id,
