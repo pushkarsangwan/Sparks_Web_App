@@ -9,6 +9,9 @@ import type { ReactNode } from "react";
  *  - a line containing only --, --- or ____ -> horizontal divider
  *  - plain line breaks are preserved
  *
+ * LINKS ARE NOT RENDERED FOR SECURITY. Markdown links [text](url) are stripped
+ * and only the text part is shown. This prevents malicious links and external sharing.
+ *
  * Rendering goes through React elements only (never innerHTML), so user
  * content can never inject raw HTML, scripts, or event handlers.
  */
@@ -23,6 +26,12 @@ export interface MarkdownBlock {
   /** inline nodes for paragraphs; empty for dividers */
   inline: ReactNode[];
   key: string;
+}
+
+/** Remove markdown links, leaving only the link text */
+function stripLinks(text: string): string {
+  // Remove markdown link syntax [text](url) -> text
+  return text.replace(/\[([^\]]+)\]\([^\)]+\)/g, "$1");
 }
 
 /** Split raw text into blocks (paragraphs / dividers), preserving order. */
@@ -85,7 +94,8 @@ function renderBlock(block: RawBlock, key: string): MarkdownBlock {
   if (block.type === "divider") {
     return { type: "divider", inline: [], key };
   }
-  const lines = block.text.split("\n");
+  const cleanText = stripLinks(block.text);
+  const lines = cleanText.split("\n");
   const inline: ReactNode[] = [];
   lines.forEach((line, li) => {
     if (li > 0) inline.push(<br key={`br-${li}`} />);
@@ -128,6 +138,16 @@ export function buildPreview(body: string, maxLines = 3): { blocks: MarkdownBloc
     }
   }
   return { blocks: out, truncated };
+}
+
+/** Strip markdown links [text](url) and raw URLs (http/https/www) from text */
+export function sanitizeLinks(text: string): string {
+  return text
+    // Remove markdown links [text](url) -> text
+    .replace(/\[([^\]]+)\]\([^\)]+\)/g, "$1")
+    // Remove raw URLs
+    .replace(/(https?:\/\/[^\s]+)/g, "[link removed]")
+    .replace(/(www\.[^\s]+)/g, "[link removed]");
 }
 
 /** Plain-text preview: strips markdown markers but keeps line breaks. */

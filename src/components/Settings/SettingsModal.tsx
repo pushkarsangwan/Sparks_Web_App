@@ -33,6 +33,21 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
   const [showUsers, setShowUsers] = useState(false);
   const [firestoreUsers, setFirestoreUsers] = useState<Record<string, UserProfileData>>({});
   const [loadingUsers, setLoadingUsers] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const refreshUsers = useCallback(() => {
+    const role = session ? getCurrentUserRole() : 'user';
+    if (role !== 'operator') return;
+
+    setLoadingUsers(true);
+    getAllUsersFromFirestore().then((users) => {
+      setFirestoreUsers(users);
+      setLoadingUsers(false);
+      setRefreshKey((k) => k + 1);
+    }).catch(() => {
+      setLoadingUsers(false);
+    });
+  }, [session]);
 
   useEffect(() => {
     setMounted(true);
@@ -123,7 +138,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
         avatarUrl: profile.avatarUrl,
         isBootstrapOp: ['2026MEB1637', '2026ABC0001'].includes(entry),
       }));
-  }, [searchQuery, firestoreUsers]); // Re-compute when needed
+  }, [getAllProfiles, refreshKey]); // Re-compute when firestoreUsers or refreshKey changes
 
   const filteredProfiles = useMemo(() => {
     const query = searchQuery.toLowerCase().trim();
@@ -160,8 +175,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             read: false,
           });
         }
-        // Force re-render by triggering a state update
-        setSearchQuery(searchQuery);
+        refreshUsers();
       }
     } catch (e) {
       console.error('Promote failed:', e);
@@ -172,7 +186,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     if (!session) return;
     try {
       await setUserRole(entry, 'user', session.entryNumber);
-      setSearchQuery(searchQuery);
+      refreshUsers();
     } catch (e) {
       console.error('Demote failed:', e);
     }
@@ -182,7 +196,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     if (!session) return;
     try {
       setEntryBlocked(entry, true);
-      setSearchQuery(searchQuery);
+      refreshUsers();
     } catch (e) {
       console.error('Ban failed:', e);
     }
@@ -192,7 +206,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     if (!session) return;
     try {
       setEntryBlocked(entry, false);
-      setSearchQuery(searchQuery);
+      refreshUsers();
     } catch (e) {
       console.error('Unban failed:', e);
     }
@@ -202,7 +216,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     if (!session) return;
     try {
       await deleteUserAccount(entry, session.entryNumber);
-      setSearchQuery(searchQuery);
+      refreshUsers();
     } catch (e) {
       console.error('Delete failed:', e);
     }

@@ -903,6 +903,21 @@ export async function getAllUsersFromFirestore(): Promise<Record<string, PublicP
     }
   }
 
+  // Always ensure bootstrap operators are present in the list
+  const bootstrapOps = ['2026MEB1637', '2026ABC0001'];
+  for (const opEntry of bootstrapOps) {
+    if (!directory[opEntry]) {
+      directory[opEntry] = {
+        entryNumber: opEntry,
+        name: `Operator (${opEntry})`,
+        role: 'operator',
+        banned: false,
+      };
+    } else {
+      directory[opEntry].role = 'operator';
+    }
+  }
+
   return directory;
 }
 

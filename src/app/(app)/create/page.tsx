@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { CATEGORIES, STARTER_TEMPLATES } from "@/lib/constants";
+import { sanitizeLinks } from "@/lib/markdown";
 import { Session } from "@/types/index";
 import { getSession } from "@/lib/auth";
 import { loadSparks, addSpark, saveTemplateDraft, loadTemplateDraft } from "@/lib/storage";
@@ -42,12 +43,15 @@ export default function CreateSparkPage() {
 
     setIsSaving(true);
     try {
-      const finalBody =
+      const rawBody =
         mode === "template" && selectedTemplate
           ? Object.entries(templateAnswers)
               .map(([key, val]) => `${key}: ${val}`)
               .join("\n\n")
           : body;
+
+      // Sanitize: strip links for security and UX
+      const finalBody = sanitizeLinks(rawBody);
 
       addSpark({
         authorEntryNumber: session.entryNumber,

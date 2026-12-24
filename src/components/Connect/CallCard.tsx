@@ -75,6 +75,7 @@ export function CallCard({ call, currentEntryNumber, onClick }: CallCardProps) {
   const [timeLeft, setTimeLeft] = useState<{ hours: number; minutes: number; expired: boolean }>(() =>
     getTimeUntilExpiry(call.expiresAt)
   );
+  const [expandedDesc, setExpandedDesc] = useState(false);
 
   // Live countdown update
   useEffect(() => {
@@ -127,11 +128,18 @@ export function CallCard({ call, currentEntryNumber, onClick }: CallCardProps) {
         {call.title}
       </h3>
 
-      {/* Description preview */}
+      {/* Description preview - clamped to 2 lines, expandable on click */}
       {(call.description || call.taskDescription || call.resourceRequired || call.helpNeeded) && (
-        <p className="text-xs text-[var(--fg-secondary)] line-clamp-2 mb-2.5">
-          {call.description || call.taskDescription || call.resourceRequired || call.helpNeeded}
-        </p>
+        <div onClick={(e) => { e.stopPropagation(); onClick(call); }}>
+          <p className={`text-xs text-[var(--fg-secondary)] mb-1 ${!expandedDesc ? "line-clamp-2" : ""}`}>
+            {call.description || call.taskDescription || call.resourceRequired || call.helpNeeded}
+          </p>
+          {(call.description || call.taskDescription || call.resourceRequired || call.helpNeeded)!.length > 120 && (
+            <span className="text-[10px] text-[var(--spark-gold)] hover:underline cursor-pointer">
+              {expandedDesc ? "Show less" : "Read more"}
+            </span>
+          )}
+        </div>
       )}
 
       {/* Meta info */}

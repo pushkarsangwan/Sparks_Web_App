@@ -47,9 +47,9 @@ export function SparkContentView({
           <button
             type="button"
             onClick={onViewFull}
-            className="mt-2 text-xs text-[var(--spark-gold)] hover:underline cursor-pointer transition-colors"
+            className="mt-2 text-xs text-[var(--spark-gold)] hover:underline font-medium cursor-pointer"
           >
-            View full Spark for further content.
+            Read more →
           </button>
         )}
       </div>

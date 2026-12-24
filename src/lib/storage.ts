@@ -1,6 +1,7 @@
 import { Chat, Comment, Message, MessageReplyPreview, Spark, SparkPreview, Notification, DeletionRequest, UserRole } from "@/types/index";
 import { SEED_SPARKS } from "./constants";
 import { emitRealtimeEvent } from "./realtime";
+import { sanitizeLinks } from "./markdown";
 import {
   getCurrentUserRole,
   canEditAnyPost,
@@ -542,7 +543,7 @@ export async function updateSpark(
 
     const updateData: Record<string, unknown> = { updatedAt: new Date().toISOString() };
     if (nextTitle !== undefined) updateData.title = nextTitle.slice(0, 120);
-    if (nextBody !== undefined) updateData.body = nextBody.trim().slice(0, 5000);
+    if (nextBody !== undefined) updateData.body = sanitizeLinks(nextBody.trim().slice(0, 5000));
     if (nextCategory) updateData.category = nextCategory;
 
     // Stamp moderator info only when someone else edits the post

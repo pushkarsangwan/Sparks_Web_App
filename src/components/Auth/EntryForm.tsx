@@ -243,6 +243,17 @@ export function EntryForm() {
     setStatusNotice("");
 
     if (mode === "returning") {
+      // Require a full entry number in the Returning User tab
+      const normalizedReturnEntry = formData.entryNumber.trim().toUpperCase();
+      if (normalizedReturnEntry.length !== 11) {
+        setErrors((prev) => ({
+          ...prev,
+          entryNumber: "Please enter your 11-character entry number.",
+          submit: "",
+        }));
+        return;
+      }
+
       const pwCheck = validatePasswordRules(formData.password);
       if (!pwCheck.isValid) {
         setErrors((prev) => ({
@@ -375,7 +386,9 @@ export function EntryForm() {
       requirePassword: true,
     }).isValid && !duplicateEntry;
 
-  const isReturningValid = validatePasswordRules(formData.password).isValid;
+  const isReturningValid =
+    formData.entryNumber.trim().length === 11 &&
+    validatePasswordRules(formData.password).isValid;
 
   const isButtonDisabled =
     isSubmitting ||
@@ -526,12 +539,38 @@ export function EntryForm() {
 
         {mode === "returning" ? (
           <>
-            <div className="text-center pt-1 mb-2">
-              <span className="text-xs text-[var(--fg-muted)]">Signing in as</span>
-              <p className="text-sm font-mono uppercase text-[var(--spark-text)]">{formData.entryNumber}</p>
+            <div>
+              <label htmlFor="returning-entry-number" className="sr-only">
+                Entry Number
+              </label>
+              <div className="relative">
+                <input
+                  id="returning-entry-number"
+                  type="text"
+                  name="entryNumber"
+                  placeholder="< Entry Number here >"
+                  value={formData.entryNumber}
+                  onChange={(e) => handleFieldChange("entryNumber", e.target.value)}
+                  maxLength={11}
+                  disabled={isSubmitting}
+                  autoComplete="username"
+                  className={`w-full px-4 py-3 rounded-[10px] bg-[var(--surface)] border text-[15px] text-[var(--fg)] placeholder-[var(--fg-muted)] focus:outline-none focus:ring-2 transition-all duration-150 pr-12 ${
+                    formData.entryNumber ? "font-mono uppercase" : ""
+                  } ${
+                    errors.entryNumber
+                      ? "border-[var(--error)] focus:border-[var(--error)] focus:ring-[var(--error)]/25"
+                      : "border-[var(--border-hover)] focus:border-[var(--spark-gold)] focus:ring-[var(--spark-gold)]/25"
+                  }`}
+                />
+                {errors.entryNumber && (
+                  <p className="text-[var(--error)] text-xs mt-1.5 pl-1" role="alert">
+                    {errors.entryNumber}
+                  </p>
+                )}
+              </div>
               {returningAccount?.name && (
-                <p className="text-xs text-[var(--fg-muted)] mt-0.5">
-                  {returningAccount.name}
+                <p className="text-xs text-[var(--fg-muted)] mt-1.5 pl-1">
+                  Signing in as <span className="text-[var(--spark-text)]">{returningAccount.name}</span>
                 </p>
               )}
             </div>
@@ -565,7 +604,12 @@ export function EntryForm() {
             <div className="flex items-center justify-between pt-1 text-xs text-[var(--fg-muted)]">
               <button
                 type="button"
-                onClick={switchToFirstTime}
+                onClick={() => {
+                  setFormData((prev) => ({ ...prev, entryNumber: "", password: "" }));
+                  setErrors({ name: "", entryNumber: "", password: "", submit: "" });
+                  setReturningAccount(null);
+                  setStatusNotice("");
+                }}
                 className="hover:text-[var(--fg)] transition-colors cursor-pointer"
               >
                 Use different Entry Number
