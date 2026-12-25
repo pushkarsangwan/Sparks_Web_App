@@ -234,6 +234,8 @@ export function CallDetail({ callId, session, onClose }: CallDetailProps) {
   };
 
   const canRequest = !isCreator && !myRequest && !full && !expired && call.status === "active";
+  // Study-notes category: direct message without join request (capacity === 0 means unlimited)
+  const canDirectMessage = !isCreator && !myRequest && !expired && call.category === "study-notes";
 
   return (
     <div
@@ -463,6 +465,16 @@ export function CallDetail({ callId, session, onClose }: CallDetailProps) {
                 >
                   <Send className="w-4 h-4" />
                   {isRequesting ? "Sending request..." : "Request to Join"}
+                </button>
+              ) : canDirectMessage ? (
+                // Study-notes: Direct message button without join request
+                <button
+                  type="button"
+                  onClick={handleMessageCreator}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-[var(--radius-sm)] text-sm font-semibold bg-[var(--accent-secondary)] hover:bg-[var(--accent-secondary)]/25 text-[var(--accent-secondary)] border border-[var(--accent-secondary)]/30 transition-all cursor-pointer"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  Message {call.authorName}
                 </button>
               ) : (
                 <div className="rounded-[var(--radius-sm)] bg-[var(--surface)] border border-[var(--border)] px-3.5 py-2.5 text-center">

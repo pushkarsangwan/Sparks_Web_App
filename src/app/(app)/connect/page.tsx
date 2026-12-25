@@ -495,6 +495,8 @@ function MyCallCard({
   const timeLeft = getTimeUntilExpiry(call.expiresAt);
   const expired = timeLeft.expired || call.status === "expired";
   const meta = getCategoryMeta(call.category);
+  // Study-notes have capacity 0 (unlimited/participants don't need requests)
+  const isFull = call.capacity > 0 && call.status === "full";
 
   const pendingCount = loadPendingCount(call.id);
 
@@ -517,7 +519,7 @@ function MyCallCard({
               EXPIRED
             </span>
           )}
-          {call.status === "full" && !expired && (
+          {isFull && !expired && (
             <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--accent-dim)] text-[var(--accent)]">
               FULL
             </span>

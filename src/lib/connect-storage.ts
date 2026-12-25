@@ -211,30 +211,25 @@ export function subscribeCallsRealtime(onUpdate: (calls: Call[]) => void): () =>
 
           // Filter out deleted and auto-expire based on server time
           // Only return ACTIVE calls (matching loadActiveCalls behavior)
+          // Note: We do NOT auto-upgrade expired/full status here - Firestore is source of truth
+          // The processExpiredCalls() function handles status updates and syncs to Firestore
           const now = new Date();
           const activeCalls = remoteCalls
             .filter((c) => c.status !== "deleted")
-            .map((c) => {
-              // Auto-expire on the receiving end too
-              if (c.status === "active" && isExpired(c.expiresAt)) {
-                return { ...c, status: "expired" as CallStatus, updatedAt: new Date().toISOString() };
-              }
-              if (c.status === "active" && c.acceptedCount >= c.capacity) {
-                return { ...c, status: "full" as CallStatus, updatedAt: new Date().toISOString() };
-              }
-              return c;
-            })
-            .filter((c) => c.status === "active") // Only active calls
+            .filter((c) => c.status === "active") // Only active calls - let Firestore be source of truth
             .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
           // Save all calls (including expired/full) to localStorage for other views
+          // Note: capacity === 0 means study-notes (unlimited participants, no join requests needed)
           const allCalls = remoteCalls
             .filter((c) => c.status !== "deleted")
             .map((c) => {
+              // Auto-expire based on expiry timestamp
               if (c.status === "active" && isExpired(c.expiresAt)) {
                 return { ...c, status: "expired" as CallStatus, updatedAt: new Date().toISOString() };
               }
-              if (c.status === "active" && c.acceptedCount >= c.capacity) {
+              // Full check only applies when capacity > 0 (study-notes have unlimited capacity)
+              if (c.status === "active" && c.capacity > 0 && c.acceptedCount >= c.capacity) {
                 return { ...c, status: "full" as CallStatus, updatedAt: new Date().toISOString() };
               }
               return c;
@@ -322,10 +317,11 @@ export function loadCalls(): Call[] {
     .filter((c) => c.status !== "deleted")
     .map((c) => {
       // Auto-update status if expired
+      // Note: capacity === 0 means study-notes (unlimited/participants don't need requests)
       if (c.status === "active" && isExpired(c.expiresAt)) {
         return { ...c, status: "expired" as CallStatus, updatedAt: new Date().toISOString() };
       }
-      if (c.status === "active" && c.acceptedCount >= c.capacity) {
+      if (c.status === "active" && c.capacity > 0 && c.acceptedCount >= c.capacity) {
         return { ...c, status: "full" as CallStatus, updatedAt: new Date().toISOString() };
       }
       return c;
@@ -507,7 +503,8 @@ export function createJoinRequest(
 
   if (call.status !== "active") return { error: "This call is no longer accepting requests" };
   if (call.authorEntryNumber === requesterEntryNumber) return { error: "You cannot join your own call" };
-  if (call.acceptedCount >= call.capacity) return { error: "This call is full" };
+  // For study-notes (capacity === 0), no join request is needed - direct messaging only
+  if (call.capacity > 0 && call.acceptedCount >= call.capacity) return { error: "This call is full" };
 
   // Check for existing request
   const existing = loadAllRequests().find(
@@ -557,11 +554,14 @@ export function createJoinRequest(
 /**
  * Authorization guard: can the given user participate in messaging for this call?
  * Returns true for the call creator and for any accepted participant.
+ * For study-notes (capacity === 0), anyone can message the creator directly.
  */
 export function canMessageInCall(call: Call, entryNumber: string): boolean {
   const normalized = entryNumber.trim().toUpperCase();
   if (!normalized) return false;
   if (call.authorEntryNumber === normalized) return true;
+  // Study-notes category: anyone can message the creator directly (no join requests needed)
+  if (call.capacity === 0) return true;
   // Check accepted requests for this call
   return loadAcceptedRequestsForCall(call.id).some((r) => r.requesterEntryNumber === normalized);
 }
@@ -581,22 +581,26 @@ export async function updateJoinRequest(requestId: string, status: RequestStatus
   const now = new Date().toISOString();
 
   // If accepting, check capacity
+  // Note: capacity === 0 means study-notes (unlimited/participants don't need requests)
   if (status === "accepted") {
-    if (call.acceptedCount >= call.capacity) return null;
+    if (call.capacity > 0 && call.acceptedCount >= call.capacity) return null;
 
     // Atomically increment accepted count
     const calls = loadAllCalls();
     const callIndex = calls.findIndex((c) => c.id === request.callId);
     if (callIndex !== -1) {
-      calls[callIndex] = {
+      const updatedStatus: CallStatus = calls[callIndex].capacity > 0 && calls[callIndex].acceptedCount + 1 >= calls[callIndex].capacity ? "full" : "active";
+      const updatedCall: Call = {
         ...calls[callIndex],
         acceptedCount: calls[callIndex].acceptedCount + 1,
-        status: calls[callIndex].acceptedCount + 1 >= calls[callIndex].capacity ? "full" : "active",
+        // Full check only applies when capacity > 0
+        status: updatedStatus,
         updatedAt: now,
       };
+      calls[callIndex] = updatedCall;
       saveAllCalls(calls);
       // Sync call to Firestore
-      syncCallToFirestore(calls[callIndex]);
+      syncCallToFirestore(updatedCall);
     }
   }
 
@@ -901,8 +905,12 @@ export function validateCallInput(call: Partial<Call>, category: CallCategory): 
 
   if (!call.title?.trim()) errors.push("Title is required");
   if (call.title && call.title.length > 80) errors.push("Title must be 80 characters or less");
-  if (!call.capacity || call.capacity < 1) errors.push("Capacity must be at least 1");
-  if (call.capacity && call.capacity > 100) errors.push("Capacity cannot exceed 100");
+  // Capacity is only required for calls that need participants
+  // Study-notes category is for resource sharing, no capacity needed
+  if (category !== "study-notes") {
+    if (!call.capacity || call.capacity < 1) errors.push("Capacity must be at least 1");
+    if (call.capacity && call.capacity > 100) errors.push("Capacity cannot exceed 100");
+  }
   if (!call.expiresAt) errors.push("Expiry duration is required");
 
   const durationHours = call.expiresAt ? Math.ceil((new Date(call.expiresAt).getTime() - Date.now()) / (1000 * 60 * 60)) : 0;

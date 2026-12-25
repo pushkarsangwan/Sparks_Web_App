@@ -128,7 +128,9 @@ export function CreateCallForm({ session, onClose, editingCallId }: CreateCallFo
     }
 
     const expiresAt = new Date(Date.now() + expiryHours * 60 * 60 * 1000).toISOString();
-    const capacity = parseInt(values.capacity || "0", 10);
+    const userCapacity = parseInt(values.capacity || "0", 10);
+    // Study-notes category has unlimited capacity (no join requests needed)
+    const capacity = category === "study-notes" ? 0 : userCapacity;
 
     // Editing: capacity conflict check
     if (isEditing && editingCallId) {

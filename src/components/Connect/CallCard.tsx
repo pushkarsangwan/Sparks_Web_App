@@ -36,15 +36,18 @@ function formatDateTime(iso?: string): string {
 }
 
 export function SeatsBar({ filled, total, compact }: { filled: number; total: number; compact?: boolean }) {
-  const pct = total > 0 ? Math.min(100, (filled / total) * 100) : 0;
-  const isFull = filled >= total;
+  // When total is 0, it means unlimited capacity (study-notes category)
+  const isUnlimited = total === 0;
+  const pct = isUnlimited ? 0 : Math.min(100, (filled / total) * 100);
+  const isFull = !isUnlimited && filled >= total;
+
   return (
     <div className="w-full">
       <div className={`flex items-center justify-between ${compact ? "text-[10px]" : "text-xs"} mb-1`}>
         <span className="text-[var(--fg-muted)]">
-          {filled}/{total} seats filled
+          {isUnlimited ? "Open to all" : `${filled}/${total} seats filled`}
         </span>
-        {isFull && (
+        {isFull && !isUnlimited && (
           <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent-dim)] text-[var(--accent)] font-semibold">
             FULL
           </span>
@@ -87,7 +90,8 @@ export function CallCard({ call, currentEntryNumber, onClick }: CallCardProps) {
 
   const meta = getCategoryMeta(call.category);
   const isCreator = call.authorEntryNumber === currentEntryNumber;
-  const isFull = call.acceptedCount >= call.capacity;
+  // study-notes have capacity 0 (unlimited/participants don't need requests)
+  const isFull = call.capacity > 0 && call.acceptedCount >= call.capacity;
 
   const locationName = call.location
     ? call.location.customName || call.location.presetName || ""
